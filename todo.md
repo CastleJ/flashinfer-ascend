@@ -15,7 +15,7 @@ Port the Compressor output adaptation and 16-AIC optimization into flashinfer-as
 - [x] Run the 1000-case ATK regression against the latest FlashInfer package.
 - [x] Analyze and classify regression failures.
 - [x] Record final validation evidence and prepare the PR summary.
-- [ ] Build the final A3 package and push/create the PR.
+- [x] Build the final A3 package, push the branch, and create draft PR #59.
 
 ## Validation status
 - A2/A3 AOT declarations frozen from the latest source.
@@ -26,8 +26,10 @@ Port the Compressor output adaptation and 16-AIC optimization into flashinfer-as
 - Device object SHA256 matches the original Issue package.
 - msprof P50/P95: 31.31/32.361 us; Block Num: 16.
 - ATK: 1000 executed, 1000 successful, 991 accuracy pass, 9 same known FP32 state tolerance failures.
+- A3 `Ascend910C` package built successfully (1 built, 0 failed); SHA256 `e6c99abd15eefc8c77e33f8e3f2f441a64c9bdba3a75cb8484205e39239bfc88`.
 - A3 device validation remains unavailable because no A3 host is present.
+- Draft PR: https://github.com/xuanyuandy/flashinfer-ascend/pull/59.
 - ATK evidence: D:\Code\SYNC_FILE\Compressor\FlashInfer_ATK_1000_20261209.
 
 ## Progress
-10/11
+11/11
