@@ -29,7 +29,7 @@
 #include "../../op_kernel/arch22/compressor_template_tiling_key.h"
 #include "../../op_kernel/arch22/compressor_tiling_data.h"
 #include "platform/platform_info.h"
-#include "adv_api/tiling_api.h"
+#include "tiling/tiling_api.h"
 
 #ifdef ASCENDC_OP_TEST
 #define CMP_EXTERN_C extern "C"
