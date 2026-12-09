@@ -3,6 +3,9 @@
 import torch
 
 
+LAYER_NORM_WIDTH = 128
+LAYER_NORM_EPSILON = 1.0e-5
+
 CASE_PARAMETERS = (
     dict(name="decode_6x5120", t=6, h=5120, d=512, cmp_ratio=2, coff=1,
          seqused=(6,), start_pos=(0,), cache_mode=2),
@@ -26,8 +29,20 @@ def _compress_grouped(values, ratio):
     return (groups * weights).sum(dim=1), weights, groups
 
 
+def layer_norm_chunks(values, width=LAYER_NORM_WIDTH, epsilon=LAYER_NORM_EPSILON):
+    """Normalize each contiguous row segment without affine parameters."""
+    if values.shape[-1] % width:
+        raise ValueError("layer-norm width must divide the compressed dimension")
+    source = values.float()
+    segments = source.reshape(*source.shape[:-1], source.shape[-1] // width, width)
+    mean = segments.mean(dim=-1, keepdim=True)
+    centered = segments - mean
+    variance = centered.square().mean(dim=-1, keepdim=True)
+    return (centered * torch.rsqrt(variance + epsilon)).reshape_as(source)
+
+
 def golden_with_ratio(x, wkv, wgate, cmp_ratio, ape=None):
-    """Return grouped compressed KV, softmax weights, and raw grouped KV."""
+    """Return fused LayerNorm compressed KV, softmax weights, and raw grouped KV."""
     xf = x.float().reshape(-1, x.shape[-1])
     kv = xf @ wkv.float().T
     score = xf @ wgate.float().T
@@ -37,7 +52,7 @@ def golden_with_ratio(x, wkv, wgate, cmp_ratio, ape=None):
     compressed, weights, groups = _compress_grouped(kv, cmp_ratio)
     score_groups = score[:score.shape[0] // cmp_ratio * cmp_ratio].reshape(
         -1, cmp_ratio, score.shape[-1])
-    return compressed, weights, groups
+    return layer_norm_chunks(compressed), weights, groups
 
 
 def sample(torch_module, torch_npu, **configuration):

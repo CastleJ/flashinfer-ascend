@@ -29,6 +29,7 @@
 #include "../../op_kernel/arch22/compressor_template_tiling_key.h"
 #include "../../op_kernel/arch22/compressor_tiling_data.h"
 #include "platform/platform_info.h"
+#include "adv_api/tiling_api.h"
 
 #ifdef ASCENDC_OP_TEST
 #define CMP_EXTERN_C extern "C"
@@ -276,6 +277,7 @@ private:
     ge::graphStatus SetScenarioInfo();
     ge::graphStatus SetTemplateId();
     ge::graphStatus SetInnerSplitInfo();
+    ge::graphStatus SetLayerNormInfo();
     ge::graphStatus CalcWorkSpace();
     ge::graphStatus CheckSinglePara() const;
     ge::graphStatus GenTilingKey() const;
@@ -345,6 +347,7 @@ private:
     CompressorPageAttentionParams* pageAttentionParams_ = nullptr;
     CompressorInnerSplitParams* innerSplitParams_ = nullptr;
     CompressorWorkspaceParams* workspaceParams_ = nullptr;
+    CompressorLayerNormParams* layerNormParams_ = nullptr;
 };
 
 } // namespace

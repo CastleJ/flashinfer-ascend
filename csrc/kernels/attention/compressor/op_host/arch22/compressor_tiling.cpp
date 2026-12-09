@@ -259,6 +259,32 @@ ge::graphStatus CompressorTiling::SetScenarioInfo()
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus CompressorTiling::SetLayerNormInfo()
+{
+    layerNormParams_->tmpBufferSize = 0U;
+    layerNormParams_->width = CMP_LAYER_NORM_WIDTH;
+    layerNormParams_->epsilon = CMP_LAYER_NORM_EPSILON;
+    if (baseParams_->headDim % CMP_LAYER_NORM_WIDTH != 0U) {
+        return ge::GRAPH_SUCCESS;
+    }
+
+    std::vector<int64_t> shapeVec = {1, CMP_LAYER_NORM_WIDTH};
+    AscendC::TensorShape srcShape(shapeVec);
+    uint32_t maxTmpSize = 0U;
+    uint32_t minTmpSize = 0U;
+    AscendC::GetLayerNormMaxMinTmpSize(srcShape, sizeof(float), false, true, false, maxTmpSize, minTmpSize);
+    OP_CHECK_IF(minTmpSize == 0U || minTmpSize > CMP_LAYER_NORM_TMP_BYTES,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "layer_norm_tmp",
+                    std::to_string(minTmpSize), "must be in [1, 32768] bytes"),
+                return ge::GRAPH_FAILED);
+    AscendC::GetLayerNormNDTilingInfo(srcShape, minTmpSize, sizeof(float), false, true,
+                                      layerNormParams_->tiling);
+    layerNormParams_->tmpBufferSize = minTmpSize;
+    OP_LOGI(context_->opName, "fused layer norm tiling: width=%u, tmp=%u bytes.",
+            CMP_LAYER_NORM_WIDTH, minTmpSize);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CompressorTiling::SetTemplateId()
 {
     if (context_->templateId == TemplateId::EMPTY_X) {
@@ -413,6 +439,7 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
     this->pageAttentionParams_ = &tilingData->pageAttentionParams;
     this->innerSplitParams_ = &tilingData->innerSplitParams;
     this->workspaceParams_ = &tilingData->workspaceParams;
+    this->layerNormParams_ = &tilingData->layerNormParams;
     using StatusFunction = std::function<ge::graphStatus()>;
     std::vector<StatusFunction> requiredTilingFuncs{std::bind(&CompressorTiling::GetNpuInfo, this),
                                                     std::bind(&CompressorTiling::CheckRequiredParaExistence, this),
@@ -425,6 +452,7 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
                                                     std::bind(&CompressorTiling::CheckBlockDimConstrain, this),
                                                     std::bind(&CompressorTiling::SetTemplateId, this),
                                                     std::bind(&CompressorTiling::SetInnerSplitInfo, this),
+                                                    std::bind(&CompressorTiling::SetLayerNormInfo, this),
                                                     std::bind(&CompressorTiling::SetWorkSpaceInfo, this),
                                                     std::bind(&CompressorTiling::SetScenarioInfo, this)};
     for (const auto& func : requiredTilingFuncs) {

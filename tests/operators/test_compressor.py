@@ -47,3 +47,13 @@ def test_cpu_oracle_shapes_and_softmax():
     assert tuple(expected[0].shape) == (3, 512)
     assert tuple(expected[1].shape) == (3, 2, 512)
     torch.testing.assert_close(expected[1].sum(1), torch.ones((3, 512)))
+
+
+def test_cpu_oracle_layer_norm_is_independent_per_128_channels():
+    values = torch.randn((7, 512)) * 3 + 4
+    normalized = cases.layer_norm_chunks(values)
+    segments = normalized.reshape(7, 4, 128)
+    torch.testing.assert_close(segments.mean(-1), torch.zeros((7, 4)),
+                               atol=2e-6, rtol=0)
+    torch.testing.assert_close(segments.var(-1, unbiased=False),
+                               torch.ones((7, 4)), atol=3e-5, rtol=0)

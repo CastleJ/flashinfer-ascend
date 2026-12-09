@@ -20,6 +20,7 @@
 #include "compressor_tools.h"
 #include "compressor_vector_comm.h"
 #include "compressor_soft_max.h"
+#include "adv_api/normalization/layernorm.h"
 
 using namespace AscendC;
 
@@ -42,7 +43,8 @@ public:
 
     __aicore__ inline CompressorBlockVectorFullLoad(){};
     // =================================设置参数=================================
-    __aicore__ inline void InitParams(const ConstInfo& constInfo, const CompressorTools<COMP>& tools);
+    __aicore__ inline void InitParams(const ConstInfo& constInfo, const CompressorLayerNormParams& layerNormParams,
+                                      const CompressorTools<COMP>& tools);
     __aicore__ inline void Init(__gm__ uint8_t* x, __gm__ uint8_t* wKv, __gm__ uint8_t* wGate,
                                 __gm__ uint8_t* stateCache, __gm__ uint8_t* ape, __gm__ uint8_t* stateBlockTable,
                                 __gm__ uint8_t* cuSeqlens, __gm__ uint8_t* seqUsed, __gm__ uint8_t* startPos,
@@ -151,6 +153,8 @@ private:
     __aicore__ inline void KvMulReduceScore(const LocalTensor<T>& kvLocal, const LocalTensor<T>& scoreLocal,
                                             const LocalTensor<T>& dstLocal, const LocalTensor<T>& tmpUb,
                                             uint32_t tcDealSize, uint32_t dDealSize);
+    __aicore__ inline void ApplyFusedLayerNorm(const LocalTensor<T>& input, const LocalTensor<T>& output,
+                                               const LocalTensor<T>& tmpUb, uint32_t rows, uint32_t dDealSize);
     __aicore__ inline void CopyOutMidResToOutput(const LocalTensor<T>& kvLocal, const LocalTensor<T>& scoreLocal,
                                                  const Vec1SliceInfo& sliceInfo, uint32_t compressTcSize,
                                                  uint32_t dStartIdx, uint32_t dDealSize, uint32_t compressedCnt);
@@ -175,6 +179,7 @@ private:
     LoopInfo loopInfo_;
     CompressorTools<COMP> tools_;
     ConstInfo constInfo_ = {};
+    CompressorLayerNormParams layerNormParams_ = {};
     GlobalTensor<int32_t> startPosGm_;
     GlobalTensor<int32_t> cuSeqlensGm_;
     GlobalTensor<int32_t> sequsedGm_;
@@ -194,6 +199,7 @@ private:
     // 临时tbuf
     TBuf<TPosition::VECCALC> tmpBuf1;
     TBuf<TPosition::VECCALC> tmpBuf2;
+    TBuf<TPosition::VECCALC> normStatBuf;
     // in queue
     TQue<QuePosition::VECIN, 1> inputQue1;
     TQue<QuePosition::VECIN, 1> inputQue2;
@@ -204,9 +210,11 @@ private:
 
 template <typename COMP>
 __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::InitParams(const ConstInfo& constInfo,
+                                                                       const CompressorLayerNormParams& layerNormParams,
                                                                        const CompressorTools<COMP>& tools)
 {
     this->constInfo_ = constInfo;
+    this->layerNormParams_ = layerNormParams;
     this->tools_ = tools;
     coff_ = static_cast<uint32_t>(COMP::coff);
     cmpRatio_ = constInfo.cmpRatio;
@@ -250,6 +258,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::InitBuffers(TPipe* p
     pipe->InitBuffer(inputQueApe, 1, BUFFER_SIZE_BYTE_16K);
     pipe->InitBuffer(tmpBuf1, BUFFER_SIZE_BYTE_32K);
     pipe->InitBuffer(tmpBuf2, BUFFER_SIZE_BYTE_32K);
+    pipe->InitBuffer(normStatBuf, 4U * BYTE_BLOCK);
     pipe->InitBuffer(outputQue1, 1, BUFFER_SIZE_BYTE_16K);
     PipeBarrier<PIPE_V>();
 }
@@ -985,6 +994,35 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::KvMulReduceScore(con
 }
 
 template <typename COMP>
+__aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ApplyFusedLayerNorm(
+    const LocalTensor<T>& input, const LocalTensor<T>& output, const LocalTensor<T>& tmpUb, uint32_t rows,
+    uint32_t dDealSize)
+{
+    if (layerNormParams_.tmpBufferSize == 0U || dDealSize == 0U ||
+        dDealSize % layerNormParams_.width != 0U) {
+        return;
+    }
+    static constexpr AscendC::LayerNormConfig normConfig = AscendC::LayerNormConfig{true, true, false, true};
+    const AscendC::LayerNormPara para = {1U, layerNormParams_.width, layerNormParams_.width};
+    LocalTensor<float> normStats = normStatBuf.Get<float>();
+    LocalTensor<float> mean = normStats;
+    LocalTensor<float> rstd = normStats[BYTE_BLOCK / sizeof(float)];
+    LocalTensor<float> unusedGamma = normStats[2U * BYTE_BLOCK / sizeof(float)];
+    LocalTensor<float> unusedBeta = normStats[3U * BYTE_BLOCK / sizeof(float)];
+    const uint32_t segments = dDealSize / layerNormParams_.width;
+    for (uint32_t row = 0; row < rows; ++row) {
+        for (uint32_t segment = 0; segment < segments; ++segment) {
+            const uint64_t offset = static_cast<uint64_t>(row) * dDealSize +
+                                    static_cast<uint64_t>(segment) * layerNormParams_.width;
+            AscendC::LayerNorm<float, float, false, normConfig>(
+                output[offset], mean, rstd, input[offset], unusedGamma, unusedBeta,
+                layerNormParams_.epsilon, tmpUb, para, layerNormParams_.tiling);
+            PipeBarrier<PIPE_V>();
+        }
+    }
+}
+
+template <typename COMP>
 __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::CopyOutMidResToOutput(
     const LocalTensor<T>& kvLocal, const LocalTensor<T>& scoreLocal, const Vec1SliceInfo& sliceInfo,
     uint32_t compressTcSize, uint32_t dStartIdx, uint32_t dDealSize, uint32_t compressedCnt)
@@ -1089,7 +1127,9 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::DealVec1BaseBlock(
         PipeBarrier<PIPE_V>();
         KvMulReduceScore(kvLocal, scoreLocal, comperssoredUb, tmpUb, statisticInfo.compressorScCnt, dDealSize);
         PipeBarrier<PIPE_V>();
-        CopyOutVec1ResToOutput(comperssoredUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx + dBaseOffset,
+        LocalTensor<T> normalizedUb = kvLocal;
+        ApplyFusedLayerNorm(comperssoredUb, normalizedUb, tmpUb, statisticInfo.compressorScCnt, dDealSize);
+        CopyOutVec1ResToOutput(normalizedUb, originSliceInfo, statisticInfo.compressorScCnt, dStartIdx + dBaseOffset,
                                dDealSize);
     }
     compressedCnt_ += statisticInfo.compressorScCnt;

@@ -145,7 +145,7 @@ __aicore__ inline void CompressorKernelFullLoad<COMP>::Init(
         blockCube_.InitBuffers(pipe_);
         blockCube_.InitGlobalBuffers(mm1KvResGm, mm1ScoreResGm);
     } else {
-        blockVec_.InitParams(constInfo, tools_);
+        blockVec_.InitParams(constInfo, tilingData_->layerNormParams, tools_);
         blockVec_.Init(x, wKv, wGate, stateCache, ape, stateBlockTable, cuSeqlens, seqUsed, startPos, cmpKvOut,
                        softmaxScoreOut, kvOut);
         blockVec_.InitBuffers(pipe_);
