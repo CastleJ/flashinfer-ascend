@@ -26,6 +26,7 @@ constexpr uint32_t BATCH_CONSISTENCY = 3;
 constexpr uint32_t CMP_LAYER_NORM_WIDTH = 128;
 constexpr uint32_t CMP_LAYER_NORM_TMP_BYTES = 32U * 1024U;
 constexpr float CMP_LAYER_NORM_EPSILON = 1.0e-5F;
+constexpr uint32_t CMP_LAYER_NORM_MAX_ROWS = 32;
 
 namespace optiling {
 struct CompressorSplitCoreParams {
@@ -79,10 +80,12 @@ struct CompressorWorkspaceParams {
 };
 
 struct CompressorLayerNormParams {
-    AscendC::tiling::LayerNormSeparateTiling tiling;
+    AscendC::tiling::LayerNormSeparateTiling batchTiling;
+    AscendC::tiling::LayerNormSeparateTiling singleRowTiling;
     uint32_t tmpBufferSize = 0;
     uint32_t width = CMP_LAYER_NORM_WIDTH;
     float epsilon = CMP_LAYER_NORM_EPSILON;
+    uint32_t maxRows = CMP_LAYER_NORM_MAX_ROWS;
 };
 
 struct CompressorTilingData {

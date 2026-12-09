@@ -268,20 +268,30 @@ ge::graphStatus CompressorTiling::SetLayerNormInfo()
         return ge::GRAPH_SUCCESS;
     }
 
-    std::vector<int64_t> shapeVec = {1, CMP_LAYER_NORM_WIDTH};
-    AscendC::TensorShape srcShape(shapeVec);
-    uint32_t maxTmpSize = 0U;
-    uint32_t minTmpSize = 0U;
-    AscendC::GetLayerNormMaxMinTmpSize(srcShape, sizeof(float), false, true, false, maxTmpSize, minTmpSize);
-    OP_CHECK_IF(minTmpSize == 0U || minTmpSize > CMP_LAYER_NORM_TMP_BYTES,
+    auto calculateTiling = [&](uint32_t rows, AscendC::tiling::LayerNormSeparateTiling& tiling) -> uint32_t {
+        std::vector<int64_t> rowShape = {static_cast<int64_t>(rows), CMP_LAYER_NORM_WIDTH};
+        AscendC::TensorShape rowTensorShape(rowShape);
+        uint32_t maxTmpSize = 0U;
+        uint32_t minTmpSize = 0U;
+        AscendC::GetLayerNormMaxMinTmpSize(rowTensorShape, sizeof(float), false, true, false, maxTmpSize,
+                                         minTmpSize);
+        (void)maxTmpSize;
+        if (minTmpSize == 0U || minTmpSize > CMP_LAYER_NORM_TMP_BYTES) {
+            return 0U;
+        }
+        AscendC::GetLayerNormNDTilingInfo(rowTensorShape, minTmpSize, sizeof(float), false, true, tiling);
+        return minTmpSize;
+    };
+    const uint32_t singleTmpSize = calculateTiling(1U, layerNormParams_->singleRowTiling);
+    const uint32_t batchTmpSize = calculateTiling(CMP_LAYER_NORM_MAX_ROWS, layerNormParams_->batchTiling);
+    OP_CHECK_IF(singleTmpSize == 0U || batchTmpSize == 0U,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "layer_norm_tmp",
-                    std::to_string(minTmpSize), "must be in [1, 32768] bytes"),
+                    "0", "single-row and batch tilings must fit in 32768 bytes"),
                 return ge::GRAPH_FAILED);
-    AscendC::GetLayerNormNDTilingInfo(srcShape, minTmpSize, sizeof(float), false, true,
-                                      layerNormParams_->tiling);
-    layerNormParams_->tmpBufferSize = minTmpSize;
-    OP_LOGI(context_->opName, "fused layer norm tiling: width=%u, tmp=%u bytes.",
-            CMP_LAYER_NORM_WIDTH, minTmpSize);
+    layerNormParams_->tmpBufferSize = std::max(singleTmpSize, batchTmpSize);
+    layerNormParams_->maxRows = CMP_LAYER_NORM_MAX_ROWS;
+    OP_LOGI(context_->opName, "fused layer norm tiling: width=%u, rows=%u, tmp=%u bytes.",
+            CMP_LAYER_NORM_WIDTH, CMP_LAYER_NORM_MAX_ROWS, layerNormParams_->tmpBufferSize);
     return ge::GRAPH_SUCCESS;
 }
 
