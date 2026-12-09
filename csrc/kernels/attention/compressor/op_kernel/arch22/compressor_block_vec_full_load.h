@@ -43,7 +43,7 @@ public:
 
     __aicore__ inline CompressorBlockVectorFullLoad(){};
     // =================================设置参数=================================
-    __aicore__ inline void InitParams(const ConstInfo& constInfo, const CompressorLayerNormParams& layerNormParams,
+    __aicore__ inline void InitParams(const ConstInfo& constInfo, const optiling::CompressorLayerNormParams& layerNormParams,
                                       const CompressorTools<COMP>& tools);
     __aicore__ inline void Init(__gm__ uint8_t* x, __gm__ uint8_t* wKv, __gm__ uint8_t* wGate,
                                 __gm__ uint8_t* stateCache, __gm__ uint8_t* ape, __gm__ uint8_t* stateBlockTable,
@@ -179,7 +179,7 @@ private:
     LoopInfo loopInfo_;
     CompressorTools<COMP> tools_;
     ConstInfo constInfo_ = {};
-    CompressorLayerNormParams layerNormParams_ = {};
+    optiling::CompressorLayerNormParams layerNormParams_ = {};
     GlobalTensor<int32_t> startPosGm_;
     GlobalTensor<int32_t> cuSeqlensGm_;
     GlobalTensor<int32_t> sequsedGm_;
@@ -210,7 +210,7 @@ private:
 
 template <typename COMP>
 __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::InitParams(const ConstInfo& constInfo,
-                                                                       const CompressorLayerNormParams& layerNormParams,
+                                                                       const optiling::CompressorLayerNormParams& layerNormParams,
                                                                        const CompressorTools<COMP>& tools)
 {
     this->constInfo_ = constInfo;
@@ -1009,6 +1009,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ApplyFusedLayerNorm(
     LocalTensor<float> rstd = normStats[BYTE_BLOCK / sizeof(float)];
     LocalTensor<float> unusedGamma = normStats[2U * BYTE_BLOCK / sizeof(float)];
     LocalTensor<float> unusedBeta = normStats[3U * BYTE_BLOCK / sizeof(float)];
+    const LocalTensor<uint8_t> normTmpUb = tmpUb.template ReinterpretCast<uint8_t>();
     const uint32_t segments = dDealSize / layerNormParams_.width;
     for (uint32_t row = 0; row < rows; ++row) {
         for (uint32_t segment = 0; segment < segments; ++segment) {
@@ -1016,7 +1017,7 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ApplyFusedLayerNorm(
                                     static_cast<uint64_t>(segment) * layerNormParams_.width;
             AscendC::LayerNorm<float, float, false, normConfig>(
                 output[offset], mean, rstd, input[offset], unusedGamma, unusedBeta,
-                layerNormParams_.epsilon, tmpUb, para, layerNormParams_.tiling);
+                layerNormParams_.epsilon, normTmpUb, para, layerNormParams_.tiling);
             PipeBarrier<PIPE_V>();
         }
     }
