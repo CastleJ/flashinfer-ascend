@@ -265,7 +265,7 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::InitBuffers(TPipe* pipe)
     pipe->InitBuffer(tmpBuff2, BUFFER_SIZE_BYTE_64K);
     pipe->InitBuffer(outputQue1, 1, BUFFER_SIZE_BYTE_16K);
     pipe->InitBuffer(apeBuf, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(normStatBuf, 2U * CMP_LAYER_NORM_MAX_ROWS * sizeof(float) + 2U * BYTE_BLOCK);
+    pipe->InitBuffer(normStatBuf, 4U * BYTE_BLOCK);
     apeUb = apeBuf.Get<T>();
     PipeBarrier<PIPE_V>();
 }
@@ -1030,21 +1030,13 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::ApplyFusedLayerNorm(
         return;
     }
     static constexpr AscendC::LayerNormConfig normConfig = AscendC::LayerNormConfig{true, true, false, true};
+    const AscendC::LayerNormPara para = {1U, layerNormParams_.width, layerNormParams_.width};
     LocalTensor<float> normStats = normStatBuf.Get<float>();
     LocalTensor<float> mean = normStats;
-    LocalTensor<float> rstd = normStats[CMP_LAYER_NORM_MAX_ROWS];
-    LocalTensor<float> unusedGamma = normStats[2U * CMP_LAYER_NORM_MAX_ROWS];
-    LocalTensor<float> unusedBeta = normStats[2U * CMP_LAYER_NORM_MAX_ROWS + BYTE_BLOCK / sizeof(float)];
+    LocalTensor<float> rstd = normStats[BYTE_BLOCK / sizeof(float)];
+    LocalTensor<float> unusedGamma = normStats[2U * BYTE_BLOCK / sizeof(float)];
+    LocalTensor<float> unusedBeta = normStats[3U * BYTE_BLOCK / sizeof(float)];
     const LocalTensor<uint8_t> normTmpUb = tmpUb.template ReinterpretCast<uint8_t>();
-    if (dDealSize == layerNormParams_.width && rows <= layerNormParams_.maxRows) {
-        const AscendC::LayerNormPara batchPara = {rows, layerNormParams_.width, layerNormParams_.width};
-        AscendC::LayerNorm<float, float, false, normConfig>(
-            output, mean, rstd, input, unusedGamma, unusedBeta,
-            layerNormParams_.epsilon, normTmpUb, batchPara, layerNormParams_.batchTiling);
-        PipeBarrier<PIPE_V>();
-        return;
-    }
-    const AscendC::LayerNormPara singlePara = {1U, layerNormParams_.width, layerNormParams_.width};
     const uint32_t segments = dDealSize / layerNormParams_.width;
     for (uint32_t row = 0; row < rows; ++row) {
         for (uint32_t segment = 0; segment < segments; ++segment) {
@@ -1052,7 +1044,7 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::ApplyFusedLayerNorm(
                                     static_cast<uint64_t>(segment) * layerNormParams_.width;
             AscendC::LayerNorm<float, float, false, normConfig>(
                 output[offset], mean, rstd, input[offset], unusedGamma, unusedBeta,
-                layerNormParams_.epsilon, normTmpUb, singlePara, layerNormParams_.singleRowTiling);
+                layerNormParams_.epsilon, normTmpUb, para, layerNormParams_.tiling);
             PipeBarrier<PIPE_V>();
         }
     }
