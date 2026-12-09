@@ -365,7 +365,8 @@ ge::graphStatus CompressorTiling::SetInnerSplitInfo()
         } else {
             innerSplitParams_->mBaseSize = 256;
         }
-        innerSplitParams_->dBaseSize = 64;
+        innerSplitParams_->dBaseSize =
+            baseParams_->headDim % CMP_LAYER_NORM_WIDTH == 0U ? CMP_LAYER_NORM_WIDTH : 64U;
     }
     return ge::GRAPH_SUCCESS;
 }
