@@ -96,6 +96,7 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
     compressorContext.opType = context.GetNodeType();
     compressorContext.platformInfo = context.GetPlatformInfo();
     OP_CHECK_IF(ConvertRequiredParams(context, compressorContext) != ge::GRAPH_SUCCESS, , return ge::GRAPH_FAILED);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required params converted");
     ConvertOptionalParams(context, compressorContext);
 
     auto attrs = context.GetAttrs();
