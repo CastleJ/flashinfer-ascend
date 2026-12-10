@@ -96,9 +96,7 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
     compressorContext.opType = context.GetNodeType();
     compressorContext.platformInfo = context.GetPlatformInfo();
     OP_CHECK_IF(ConvertRequiredParams(context, compressorContext) != ge::GRAPH_SUCCESS, , return ge::GRAPH_FAILED);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required params converted");
     ConvertOptionalParams(context, compressorContext);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] optional params converted");
 
     auto attrs = context.GetAttrs();
     OP_CHECK_IF(attrs == nullptr,
@@ -119,7 +117,6 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context.GetNodeName(), "workSpaceSize", "got from ge is nullptr"),
         return ge::GRAPH_FAILED);
     compressorContext.workSpaces = context.GetWorkspaceSizes(1);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] workspace pointer acquired");
 
     // Validate state_cache axis 1/2 contiguity via GetInputStride.
     // Only axis 0 non-contiguous is supported; axis 1 and 2 must be contiguous.
@@ -144,7 +141,6 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
         }
     }
 
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] ConvertContext complete");
     return ge::GRAPH_SUCCESS;
 }
 
@@ -267,7 +263,6 @@ ge::graphStatus CompressorTiling::SetScenarioInfo()
 
 ge::graphStatus CompressorTiling::SetRmsNormInfo()
 {
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] SetRmsNormInfo enter");
     rmsNormParams_->tmpBufferSize = 0U;
     rmsNormParams_->width = CMP_RMS_NORM_WIDTH;
     rmsNormParams_->epsilon = CMP_RMS_NORM_EPSILON;
@@ -275,20 +270,17 @@ ge::graphStatus CompressorTiling::SetRmsNormInfo()
         return ge::GRAPH_SUCCESS;
     }
 
-    std::vector<int64_t> shapeVec = {1, CMP_RMS_NORM_WIDTH};
+    std::vector<int64_t> shapeVec = {1, 1, CMP_RMS_NORM_WIDTH};
     AscendC::TensorShape srcShape(shapeVec);
     uint32_t maxTmpSize = 0U;
     uint32_t minTmpSize = 0U;
     const bool sizeOk = AscendC::GetRmsNormMaxMinTmpSize(srcShape, sizeof(float), maxTmpSize, minTmpSize);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] sizeOk=%d min=%u max=%u", static_cast<int>(sizeOk), minTmpSize, maxTmpSize);
     OP_CHECK_IF(!sizeOk || minTmpSize > CMP_RMS_NORM_TMP_BYTES,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "rms_norm_tmp",
                     std::to_string(minTmpSize), "must fit in 32768 bytes"),
                 return ge::GRAPH_FAILED);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] before tiling info");
     const bool tilingOk = AscendC::GetRmsNormTilingInfo(srcShape, srcShape, minTmpSize, sizeof(float),
                                                        rmsNormParams_->tiling);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tilingOk=%d", static_cast<int>(tilingOk));
     OP_CHECK_IF(!tilingOk, OP_LOGE_WITHOUT_REPORT(context_->opName, "GetRmsNormTilingInfo failed."),
                 return ge::GRAPH_FAILED);
     rmsNormParams_->tmpBufferSize = minTmpSize;
@@ -468,10 +460,8 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
                                                     std::bind(&CompressorTiling::SetRmsNormInfo, this),
                                                     std::bind(&CompressorTiling::SetWorkSpaceInfo, this),
                                                     std::bind(&CompressorTiling::SetScenarioInfo, this)};
-    for (size_t tilingStep = 0; tilingStep < requiredTilingFuncs.size(); ++tilingStep) {
-        COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required step %zu begin", tilingStep);
-        if (requiredTilingFuncs[tilingStep]() != ge::GRAPH_SUCCESS) {
-            COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required step %zu failed", tilingStep);
+    for (const auto& func : requiredTilingFuncs) {
+        if (func() != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
     }
@@ -1178,21 +1168,15 @@ CMP_EXTERN_C ge::graphStatus TilingCompressorArch22(gert::TilingContext* context
         return ge::GRAPH_FAILED;
     }
     CompressorTiling compressorTiling(&compressorContext);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tiling object constructed");
     CompressorTilingData* tilingData = context->GetTilingData<CompressorTilingData>();
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tiling data pointer acquired");
     OP_CHECK_IF(tilingData == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(compressorContext.opName, "tilingData", "is nullptr"),
                 return ge::GRAPH_FAILED);
     // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
     context->SetScheduleMode(BATCH_MODE_SCHEDULE);
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] schedule mode set");
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] before RunBigKernelTiling");
     if (compressorTiling.RunBigKernelTiling(tilingData) != ge::GRAPH_SUCCESS) {
-        COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] RunBigKernelTiling failed");
         return ge::GRAPH_FAILED;
     }
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] after RunBigKernelTiling");
     context->SetTilingKey(compressorContext.tilingKey);
     context->SetBlockDim(compressorContext.blockDim);
     OP_LOGI(compressorContext.opName, "block dim: %u.", compressorContext.blockDim);
