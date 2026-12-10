@@ -23,9 +23,9 @@ const uint32_t CMP_MAX_AIC_CORE_NUM = 24;
 // 开启后: FULL_LOAD不切K轴、PERF不做动态D分块细切(悬崖)、Cube关闭h方向错位搬运,
 // 保证计算结果与batch大小/位置无关(位级一致)
 constexpr uint32_t BATCH_CONSISTENCY = 3;
-constexpr uint32_t CMP_LAYER_NORM_WIDTH = 128;
-constexpr uint32_t CMP_LAYER_NORM_TMP_BYTES = 32U * 1024U;
-constexpr float CMP_LAYER_NORM_EPSILON = 1.0e-5F;
+constexpr uint32_t CMP_RMS_NORM_WIDTH = 128;
+constexpr uint32_t CMP_RMS_NORM_TMP_BYTES = 32U * 1024U;
+constexpr float CMP_RMS_NORM_EPSILON = 1.0e-6F;
 
 namespace optiling {
 struct CompressorSplitCoreParams {
@@ -78,11 +78,11 @@ struct CompressorWorkspaceParams {
     uint64_t stateCacheSnapshotSize = 0;
 };
 
-struct CompressorLayerNormParams {
-    AscendC::tiling::LayerNormSeparateTiling tiling;
+struct CompressorRmsNormParams {
+    AscendC::tiling::RmsNormTiling tiling;
     uint32_t tmpBufferSize = 0;
-    uint32_t width = CMP_LAYER_NORM_WIDTH;
-    float epsilon = CMP_LAYER_NORM_EPSILON;
+    uint32_t width = CMP_RMS_NORM_WIDTH;
+    float epsilon = CMP_RMS_NORM_EPSILON;
 };
 
 struct CompressorTilingData {
@@ -90,7 +90,7 @@ struct CompressorTilingData {
     CompressorPageAttentionParams pageAttentionParams;
     CompressorInnerSplitParams innerSplitParams;
     CompressorWorkspaceParams workspaceParams;
-    CompressorLayerNormParams layerNormParams;
+    CompressorRmsNormParams rmsNormParams;
 };
 } // namespace optiling
 

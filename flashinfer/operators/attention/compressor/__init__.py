@@ -6,7 +6,7 @@ from flashinfer.jit.torch_library import AscendCOp
 
 
 def _compressor(
-    x, wkv, wgate, state_cache, ape, cmp_ratio, state_block_table=None,
+    x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table=None,
     cu_seqlens=None, seqused=None, start_pos=None, coff=1, cache_mode=1,
     grad_enabled=False, backend=None, kernel_id=None,
 ):
@@ -16,7 +16,7 @@ def _compressor(
     from flashinfer.runtime.runner import run_selected
 
     arguments = dict(
-        x=x, wkv=wkv, wgate=wgate, state_cache=state_cache, ape=ape,
+        x=x, wkv=wkv, wgate=wgate, state_cache=state_cache, norm_weight=norm_weight, ape=ape,
         cmp_ratio=cmp_ratio, state_block_table=state_block_table,
         cu_seqlens=cu_seqlens, seqused=seqused, start_pos=start_pos, coff=coff,
         cache_mode=cache_mode,
@@ -44,7 +44,7 @@ def _compressor(
 
 
 def _compressor_meta(
-    x, wkv, wgate, state_cache, ape, cmp_ratio, state_block_table=None,
+    x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table=None,
     cu_seqlens=None, seqused=None, start_pos=None, coff=1, cache_mode=1,
     grad_enabled=False, backend=None, kernel_id=None,
 ):
@@ -52,7 +52,7 @@ def _compressor_meta(
     from flashinfer.operators.runtime import allocate_output
 
     invocation = infer(dict(
-        x=x, wkv=wkv, wgate=wgate, state_cache=state_cache, ape=ape,
+        x=x, wkv=wkv, wgate=wgate, state_cache=state_cache, norm_weight=norm_weight, ape=ape,
         cmp_ratio=cmp_ratio, state_block_table=state_block_table,
         cu_seqlens=cu_seqlens, seqused=seqused, start_pos=start_pos, coff=coff,
         cache_mode=cache_mode,
@@ -63,7 +63,7 @@ def _compressor_meta(
 
 
 def compressor(
-    x, wkv, wgate, state_cache, cmp_ratio, *, ape=None,
+    x, wkv, wgate, state_cache, norm_weight, cmp_ratio, *, ape=None,
     state_block_table=None, cu_seqlens=None, seqused=None, start_pos=None,
     coff=1, cache_mode=1, grad_enabled=False, backend=None, kernel_id=None,
 ):
@@ -74,7 +74,7 @@ def compressor(
     if cache_mode not in (1, 2):
         raise ValueError("cache_mode must be 1 or 2")
     return _compressor(
-        x, wkv, wgate, state_cache, ape, cmp_ratio, state_block_table,
+        x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table,
         cu_seqlens, seqused, start_pos, coff, cache_mode, grad_enabled,
         backend, kernel_id,
     )
@@ -82,7 +82,7 @@ def compressor(
 
 def torch_declarations():
     inputs = (
-        "Tensor x, Tensor wkv, Tensor wgate, Tensor(a!) state_cache, "
+        "Tensor x, Tensor wkv, Tensor wgate, Tensor(a!) state_cache, Tensor norm_weight, "
         "Tensor? ape, int cmp_ratio, Tensor? state_block_table, "
         "Tensor? cu_seqlens, Tensor? seqused, Tensor? start_pos"
     )

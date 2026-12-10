@@ -3,8 +3,8 @@
 import torch
 
 
-LAYER_NORM_WIDTH = 128
-LAYER_NORM_EPSILON = 1.0e-5
+RMS_NORM_WIDTH = 128
+RMS_NORM_EPSILON = 1.0e-6
 
 CASE_PARAMETERS = (
     dict(name="decode_6x5120", t=6, h=5120, d=512, cmp_ratio=2, coff=1,
@@ -29,20 +29,19 @@ def _compress_grouped(values, ratio):
     return (groups * weights).sum(dim=1), weights, groups
 
 
-def layer_norm_chunks(values, width=LAYER_NORM_WIDTH, epsilon=LAYER_NORM_EPSILON):
-    """Normalize each contiguous row segment without affine parameters."""
-    if values.shape[-1] % width:
-        raise ValueError("layer-norm width must divide the compressed dimension")
+def rms_norm_chunks(values, weight, width=RMS_NORM_WIDTH, epsilon=RMS_NORM_EPSILON):
+    """Apply weighted RMSNorm to each contiguous row segment."""
+    if values.shape[-1] % width or weight.shape != (values.shape[-1],):
+        raise ValueError("RMSNorm weight and segment width must match the compressed dimension")
     source = values.float()
     segments = source.reshape(*source.shape[:-1], source.shape[-1] // width, width)
-    mean = segments.mean(dim=-1, keepdim=True)
-    centered = segments - mean
-    variance = centered.square().mean(dim=-1, keepdim=True)
-    return (centered * torch.rsqrt(variance + epsilon)).reshape_as(source)
+    rms = segments.square().mean(dim=-1, keepdim=True)
+    normalized = segments * torch.rsqrt(rms + epsilon)
+    return (normalized * weight.float()).reshape_as(source)
 
 
-def golden_with_ratio(x, wkv, wgate, cmp_ratio, ape=None):
-    """Return fused LayerNorm compressed KV, softmax weights, and raw grouped KV."""
+def golden_with_ratio(x, wkv, wgate, norm_weight, cmp_ratio, ape=None):
+    """Return fused weighted RMSNorm compressed KV, softmax weights, and raw grouped KV."""
     xf = x.float().reshape(-1, x.shape[-1])
     kv = xf @ wkv.float().T
     score = xf @ wgate.float().T
@@ -52,7 +51,7 @@ def golden_with_ratio(x, wkv, wgate, cmp_ratio, ape=None):
     compressed, weights, groups = _compress_grouped(kv, cmp_ratio)
     score_groups = score[:score.shape[0] // cmp_ratio * cmp_ratio].reshape(
         -1, cmp_ratio, score.shape[-1])
-    return layer_norm_chunks(compressed), weights, groups
+    return rms_norm_chunks(compressed, norm_weight), weights, groups
 
 
 def sample(torch_module, torch_npu, **configuration):
@@ -71,15 +70,16 @@ def sample(torch_module, torch_npu, **configuration):
         cu = None
     wkv = torch.randn((coff * d, h), dtype=torch.float32) * 0.01
     wgate = torch.randn((coff * d, h), dtype=torch.float32) * 0.01
+    norm_weight = torch.rand((coff * d,), dtype=torch.float32) * 0.5 + 0.75
     state = torch.zeros((8, 128, 2 * coff * d), dtype=torch.float32)
     table_shape = (1,) if configuration["cache_mode"] == 2 else (1, 2)
     table = torch.zeros(table_shape, dtype=torch.int32)
     seqused = torch.tensor(configuration["seqused"], dtype=torch.int32)
     start_pos = torch.tensor(configuration["start_pos"], dtype=torch.int32)
     ape = torch.zeros((cmp_ratio, coff * d), dtype=torch.float32)
-    expected = golden_with_ratio(x, wkv, wgate, cmp_ratio, ape)
+    expected = golden_with_ratio(x, wkv, wgate, norm_weight, cmp_ratio, ape)
     npu = lambda value: None if value is None else value.npu()
-    args = (npu(x), npu(wkv), npu(wgate), npu(state), cmp_ratio)
+    args = (npu(x), npu(wkv), npu(wgate), npu(state), npu(norm_weight), cmp_ratio)
     options = dict(
         ape=npu(ape), state_block_table=npu(table), cu_seqlens=npu(cu),
         seqused=npu(seqused), start_pos=npu(start_pos), coff=coff,

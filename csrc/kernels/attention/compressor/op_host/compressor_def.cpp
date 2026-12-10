@@ -45,6 +45,11 @@ public:
             .DataTypeList({ge::DT_FLOAT})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous(); // state_cache需要支持非连续，不使能aclnn自动转连续的功能
+        this->Input("norm_weight")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_BF16, ge::DT_FLOAT16})
+            .FormatList({ge::FORMAT_ND})
+            .AutoContiguous();
         this->Input("ape")
             .ParamType(OPTIONAL)
             .DataTypeList({ge::DT_FLOAT})

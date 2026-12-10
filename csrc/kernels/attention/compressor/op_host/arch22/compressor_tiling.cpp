@@ -45,6 +45,8 @@ ge::graphStatus CompressorTiling::ConvertRequiredParams(gert::TilingContext& con
     compressorContext.wgate.shape = context.GetRequiredInputShape(WEIGHT_WGATE_INPUT_INDEX);
     compressorContext.stateCache.desc = context.GetRequiredInputDesc(STATE_CACHE_INPUT_INDEX);
     compressorContext.stateCache.shape = context.GetRequiredInputShape(STATE_CACHE_INPUT_INDEX);
+    compressorContext.normWeight.desc = context.GetRequiredInputDesc(NORM_WEIGHT_INPUT_INDEX);
+    compressorContext.normWeight.shape = context.GetRequiredInputShape(NORM_WEIGHT_INPUT_INDEX);
     compressorContext.ape.desc = context.GetOptionalInputDesc(APE_INPUT_INDEX);
     compressorContext.ape.shape = context.GetOptionalInputShape(APE_INPUT_INDEX);
 
@@ -259,29 +261,31 @@ ge::graphStatus CompressorTiling::SetScenarioInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CompressorTiling::SetLayerNormInfo()
+ge::graphStatus CompressorTiling::SetRmsNormInfo()
 {
-    layerNormParams_->tmpBufferSize = 0U;
-    layerNormParams_->width = CMP_LAYER_NORM_WIDTH;
-    layerNormParams_->epsilon = CMP_LAYER_NORM_EPSILON;
-    if (baseParams_->headDim % CMP_LAYER_NORM_WIDTH != 0U) {
+    rmsNormParams_->tmpBufferSize = 0U;
+    rmsNormParams_->width = CMP_RMS_NORM_WIDTH;
+    rmsNormParams_->epsilon = CMP_RMS_NORM_EPSILON;
+    if (baseParams_->headDim % CMP_RMS_NORM_WIDTH != 0U) {
         return ge::GRAPH_SUCCESS;
     }
 
-    std::vector<int64_t> shapeVec = {1, CMP_LAYER_NORM_WIDTH};
+    std::vector<int64_t> shapeVec = {1, CMP_RMS_NORM_WIDTH};
     AscendC::TensorShape srcShape(shapeVec);
     uint32_t maxTmpSize = 0U;
     uint32_t minTmpSize = 0U;
-    AscendC::GetLayerNormMaxMinTmpSize(srcShape, sizeof(float), false, true, false, maxTmpSize, minTmpSize);
-    OP_CHECK_IF(minTmpSize == 0U || minTmpSize > CMP_LAYER_NORM_TMP_BYTES,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "layer_norm_tmp",
-                    std::to_string(minTmpSize), "must be in [1, 32768] bytes"),
+    const bool sizeOk = AscendC::GetRmsNormMaxMinTmpSize(srcShape, sizeof(float), maxTmpSize, minTmpSize);
+    OP_CHECK_IF(!sizeOk || minTmpSize > CMP_RMS_NORM_TMP_BYTES,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "rms_norm_tmp",
+                    std::to_string(minTmpSize), "must fit in 32768 bytes"),
                 return ge::GRAPH_FAILED);
-    AscendC::GetLayerNormNDTilingInfo(srcShape, minTmpSize, sizeof(float), false, true,
-                                      layerNormParams_->tiling);
-    layerNormParams_->tmpBufferSize = minTmpSize;
-    OP_LOGI(context_->opName, "fused layer norm tiling: width=%u, tmp=%u bytes.",
-            CMP_LAYER_NORM_WIDTH, minTmpSize);
+    const bool tilingOk = AscendC::GetRmsNormTilingInfo(srcShape, srcShape, minTmpSize, sizeof(float),
+                                                       rmsNormParams_->tiling);
+    OP_CHECK_IF(!tilingOk, OP_LOGE_WITHOUT_REPORT(context_->opName, "GetRmsNormTilingInfo failed."),
+                return ge::GRAPH_FAILED);
+    rmsNormParams_->tmpBufferSize = minTmpSize;
+    OP_LOGI(context_->opName, "fused RMSNorm tiling: width=%u, tmp=%u bytes.",
+            CMP_RMS_NORM_WIDTH, minTmpSize);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -366,7 +370,7 @@ ge::graphStatus CompressorTiling::SetInnerSplitInfo()
             innerSplitParams_->mBaseSize = 256;
         }
         innerSplitParams_->dBaseSize =
-            baseParams_->headDim % CMP_LAYER_NORM_WIDTH == 0U ? CMP_LAYER_NORM_WIDTH : 64U;
+            baseParams_->headDim % CMP_RMS_NORM_WIDTH == 0U ? CMP_RMS_NORM_WIDTH : 64U;
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -440,7 +444,7 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
     this->pageAttentionParams_ = &tilingData->pageAttentionParams;
     this->innerSplitParams_ = &tilingData->innerSplitParams;
     this->workspaceParams_ = &tilingData->workspaceParams;
-    this->layerNormParams_ = &tilingData->layerNormParams;
+    this->rmsNormParams_ = &tilingData->rmsNormParams;
     using StatusFunction = std::function<ge::graphStatus()>;
     std::vector<StatusFunction> requiredTilingFuncs{std::bind(&CompressorTiling::GetNpuInfo, this),
                                                     std::bind(&CompressorTiling::CheckRequiredParaExistence, this),
@@ -453,7 +457,7 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
                                                     std::bind(&CompressorTiling::CheckBlockDimConstrain, this),
                                                     std::bind(&CompressorTiling::SetTemplateId, this),
                                                     std::bind(&CompressorTiling::SetInnerSplitInfo, this),
-                                                    std::bind(&CompressorTiling::SetLayerNormInfo, this),
+                                                    std::bind(&CompressorTiling::SetRmsNormInfo, this),
                                                     std::bind(&CompressorTiling::SetWorkSpaceInfo, this),
                                                     std::bind(&CompressorTiling::SetScenarioInfo, this)};
     for (const auto& func : requiredTilingFuncs) {
@@ -522,7 +526,8 @@ ge::graphStatus CompressorTiling::CheckSinglePara() const
     if (ge::GRAPH_SUCCESS != CheckSingleParaCmpRatio() || ge::GRAPH_SUCCESS != CheckSingleParaCoff() ||
         ge::GRAPH_SUCCESS != CheckSingleParaCacheMode() || ge::GRAPH_SUCCESS != CheckSingleParaX() ||
         ge::GRAPH_SUCCESS != CheckSingleParaWkv() || ge::GRAPH_SUCCESS != CheckSingleParaWgate() ||
-        ge::GRAPH_SUCCESS != CheckSingleParaStateCache() || ge::GRAPH_SUCCESS != CheckSingleParaApe() ||
+        ge::GRAPH_SUCCESS != CheckSingleParaStateCache() || ge::GRAPH_SUCCESS != CheckSingleParaNormWeight() ||
+        ge::GRAPH_SUCCESS != CheckSingleParaApe() ||
         ge::GRAPH_SUCCESS != CheckSingleParaStateBlockTable() || ge::GRAPH_SUCCESS != CheckSingleParaCuSeqlens() ||
         ge::GRAPH_SUCCESS != CheckSingleParaSeqused() || ge::GRAPH_SUCCESS != CheckSingleParaStartPos() ||
         ge::GRAPH_SUCCESS != CheckSingleParaCmpKv() || ge::GRAPH_SUCCESS != CheckSingleParaGradEnabled()) {
@@ -761,6 +766,15 @@ ge::graphStatus CompressorTiling::CheckSingleParaStateCache() const
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus CompressorTiling::CheckSingleParaNormWeight() const
+{
+    if (ge::GRAPH_SUCCESS != CheckDtypeSupport(context_->normWeight.desc, NORM_WEIGHT_NAME) ||
+        ge::GRAPH_SUCCESS != CheckDimNumSupport(context_->normWeight.shape, NORM_WEIGHT_NAME)) {
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CompressorTiling::CheckSingleParaApe() const
 {
     OP_CHECK_IF((context_->ape.shape == nullptr) != (context_->ape.desc == nullptr),
@@ -910,6 +924,12 @@ ge::graphStatus CompressorTiling::CheckRequiredInOutExistence() const
     OP_CHECK_IF(context_->stateCache.desc == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "state_cache", "desc is nullptr"),
                 return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->normWeight.shape == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "norm_weight", "shape is nullptr"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(context_->normWeight.desc == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "norm_weight", "desc is nullptr"),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(context_->stateBlockTable.shape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "state_block_table", "shape is nullptr"),
                 return ge::GRAPH_FAILED);
@@ -1025,6 +1045,8 @@ ge::graphStatus CompressorTiling::CheckShapeConsistency() const
         ge::GRAPH_SUCCESS != LogErrorShapeConsistency(STATE_CACHE_NAME, context_->stateCache.shape,
                                                       COMPRESSOR_DIM_INDEX_2, "2*coff*headDim",
                                                       stateNum * static_cast<uint32_t>(coffD)) ||
+        ge::GRAPH_SUCCESS != LogErrorShapeConsistency(NORM_WEIGHT_NAME, context_->normWeight.shape,
+                                                      COMPRESSOR_DIM_INDEX_0, "headDim", baseParams_->headDim) ||
         ge::GRAPH_SUCCESS != LogErrorShapeConsistency(APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_1,
                                                       "coff*headDim", static_cast<uint32_t>(coffD)) ||
         ge::GRAPH_SUCCESS != LogErrorShapeConsistency(APE_NAME, context_->ape.shape, COMPRESSOR_DIM_INDEX_0,
@@ -1059,6 +1081,7 @@ ge::graphStatus CompressorTiling::CheckDtypeConsistency() const
 {
     if (CheckDtypeConsistencyX(context_->wkv.desc, WKV_NAME) != ge::GRAPH_SUCCESS ||
         CheckDtypeConsistencyX(context_->wgate.desc, WGATE_NAME) != ge::GRAPH_SUCCESS ||
+        CheckDtypeConsistencyX(context_->normWeight.desc, NORM_WEIGHT_NAME) != ge::GRAPH_SUCCESS ||
         CheckDtypeConsistencyX(context_->cmpKv.desc, CMP_KV_NAME) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }

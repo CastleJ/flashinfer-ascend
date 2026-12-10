@@ -11,6 +11,7 @@ def _metadata_case(shape=(6, 5120), cmp_ratio=2, cache_mode=2, grad_enabled=Fals
     wkv = torch.empty((512, 5120), dtype=torch.bfloat16)
     return dict(
         x=x, wkv=wkv, wgate=wkv.clone(), state_cache=torch.empty((4, 128, 1024)),
+        norm_weight=torch.ones((512,), dtype=torch.bfloat16),
         ape=None, state_block_table=torch.empty((1,), dtype=torch.int32),
         cu_seqlens=torch.tensor([0, 6], dtype=torch.int32),
         seqused=torch.tensor([6], dtype=torch.int32),
@@ -43,17 +44,18 @@ def test_cpu_oracle_shapes_and_softmax():
     configuration = cases.CASE_PARAMETERS[0]
     expected = cases.golden_with_ratio(
         torch.randn((6, 5120)), torch.randn((512, 5120)) * 0.01,
-        torch.randn((512, 5120)) * 0.01, configuration["cmp_ratio"])
+        torch.randn((512, 5120)) * 0.01, torch.ones((512,)), configuration["cmp_ratio"])
     assert tuple(expected[0].shape) == (3, 512)
     assert tuple(expected[1].shape) == (3, 2, 512)
     torch.testing.assert_close(expected[1].sum(1), torch.ones((3, 512)))
 
 
-def test_cpu_oracle_layer_norm_is_independent_per_128_channels():
+def test_cpu_oracle_rms_norm_is_independent_per_128_channels():
     values = torch.randn((7, 512)) * 3 + 4
-    normalized = cases.layer_norm_chunks(values)
+    weight = torch.rand((512,)) * 0.5 + 0.75
+    normalized = cases.rms_norm_chunks(values, weight)
     segments = normalized.reshape(7, 4, 128)
-    torch.testing.assert_close(segments.mean(-1), torch.zeros((7, 4)),
-                               atol=2e-6, rtol=0)
-    torch.testing.assert_close(segments.var(-1, unbiased=False),
-                               torch.ones((7, 4)), atol=3e-5, rtol=0)
+    expected = values.reshape(7, 4, 128) * torch.rsqrt(
+        values.reshape(7, 4, 128).square().mean(-1, keepdim=True) + 1.0e-6
+    ) * weight.reshape(4, 128)
+    torch.testing.assert_close(segments, expected, atol=2e-6, rtol=2e-6)

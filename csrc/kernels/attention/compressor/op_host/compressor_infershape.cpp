@@ -25,13 +25,14 @@ constexpr uint32_t TOKEN_X_INPUT_INDEX = 0;
 constexpr uint32_t WEIGHT_KV_INPUT_INDEX = 1;
 constexpr uint32_t WEIGHT_WGATE_INPUT_INDEX = 2;
 constexpr uint32_t STATE_CACHE_INPUT_INDEX = 3;
-constexpr uint32_t APE_INPUT_INDEX = 4;
+constexpr uint32_t NORM_WEIGHT_INPUT_INDEX = 4;
+constexpr uint32_t APE_INPUT_INDEX = 5;
 
 // INPUT(OPTION)
-constexpr uint32_t STATE_BLOCK_TABLE_INPUT_INDEX = 5;
-constexpr uint32_t CU_SEQ_LEN_INPUT_INDEX = 6;
-constexpr uint32_t SEQ_USED_INPUT_INDEX = 7;
-constexpr uint32_t START_POS_INPUT_INDEX = 8;
+constexpr uint32_t STATE_BLOCK_TABLE_INPUT_INDEX = 6;
+constexpr uint32_t CU_SEQ_LEN_INPUT_INDEX = 7;
+constexpr uint32_t SEQ_USED_INPUT_INDEX = 8;
+constexpr uint32_t START_POS_INPUT_INDEX = 9;
 
 // ATTR
 constexpr uint32_t CMP_RATIO_ATTR_INDEX = 0;

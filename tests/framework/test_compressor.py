@@ -40,6 +40,7 @@ def test_ape_none_dispatch_keeps_absent_slot_out_of_nd_checks():
         tensor("bfloat16", (512, 5120)),
         tensor("bfloat16", (512, 5120)),
         tensor("float32", (4, 32, 1024)),
+        tensor("bfloat16", (512,)),
         None,
         tensor("int32", (1,)),
         tensor("int32", (2,)),
@@ -55,7 +56,7 @@ def test_ape_none_dispatch_keeps_absent_slot_out_of_nd_checks():
         dtypes=tuple("none" if value is None else value.dtype for value in tensors),
         shapes=tuple(() if value is None else tuple(value.shape) for value in tensors),
         layouts=("",) * len(tensors),
-        physical_layouts=("ND", "ND", "ND", "ND", "", "ND", "ND", "ND", "ND", "ND", "ND", "ND", "ND"),
+        physical_layouts=("ND", "ND", "ND", "ND", "ND", "", "ND", "ND", "ND", "ND", "ND", "ND", "ND", "ND"),
         specializations=(("cmp_ratio", "2"), ("coff", "1"), ("cache_mode", "2"), ("grad_enabled", "False"), ("tensor_contract", "supported")),
         inference=InferenceSpec(compute_dtype="bfloat16", accumulator_dtype="float32"),
     )

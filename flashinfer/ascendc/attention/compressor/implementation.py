@@ -54,6 +54,7 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
             _tensor("wkv", "input", "bfloat16", ("CoffD", "H")),
             _tensor("wgate", "input", "bfloat16", ("CoffD", "H")),
             _tensor("state_cache", "input", "float32", ("Blocks", "BlockSize", "CacheD"), strided=True),
+            TensorParameter(\n                name="norm_weight", role="input", dtype="bfloat16", shape=("D",),\n                physical_layouts=("ND",),\n            ),
             _tensor("ape", "input", "float32", ("CmpRatio", "CoffD"), optional=True),
             TensorParameter(
                 name="state_block_table", role="input", dtype="int32", shape=("B", "TableCols"),
@@ -85,9 +86,9 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
             ShapeConstraint("CoffCmp", 2, 256),
         ),
         dtype_signatures=(
-            ("bfloat16", "bfloat16", "bfloat16", "float32", "float32", "int32", "int32", "int32", "int32",
+            ("bfloat16", "bfloat16", "bfloat16", "float32", "bfloat16", "float32", "int32", "int32", "int32", "int32",
              "bfloat16", "float32", "float32", "float32"),
-            ("float16", "float16", "float16", "float32", "float32", "int32", "int32", "int32", "int32",
+            ("float16", "float16", "float16", "float32", "float16", "float32", "int32", "int32", "int32", "int32",
              "float16", "float32", "float32", "float32"),
         ),
         attributes=(

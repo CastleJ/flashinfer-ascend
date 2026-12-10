@@ -5,7 +5,7 @@ from flashinfer.runtime import InferenceSpec
 
 OP = "attention.compressor"
 INPUT_NAMES = (
-    "x", "wkv", "wgate", "state_cache", "ape", "state_block_table",
+    "x", "wkv", "wgate", "state_cache", "norm_weight", "ape", "state_block_table",
     "cu_seqlens", "seqused", "start_pos",
 )
 OUTPUT_NAMES = ("cmp_kv", "softmax_score", "kv")
@@ -30,6 +30,8 @@ def infer(arguments, layouts):
     if coff not in (1, 2):
         raise ValueError("coff must be 1 or 2")
     d = int(wkv.shape[0]) // coff
+    if _shape(arguments["norm_weight"]) != (d,):
+        raise ValueError("norm_weight must have shape [D]")
     if len(_shape(x)) == 3:
         b, s, _ = _shape(x)
         compressed = (s + cmp_ratio - 1) // cmp_ratio
@@ -97,7 +99,7 @@ OPERATOR = OperatorDefinition(
     validate_values=validate_values,
     description=(
         "A2/A3 Compressor migrated from ops-transformer attention/compressor. "
-        "Compresses KV and gate states into cmp_kv, applies fused LayerNorm to each "
+        "Compresses KV and gate states into cmp_kv, applies fused weighted RMSNorm to each "
         "contiguous 128-column segment, updates state_cache in place, and returns "
         "float32 softmax_score and kv intermediates. For TH ring-buffer "
         "inference with cmp_ratio=2, coff=1, cache_mode=2 and grad_enabled=false, "
