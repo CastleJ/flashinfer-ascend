@@ -1,13 +1,4 @@
 #pragma once
-#include <cstdio>
-#include <cstdlib>
-#define COMPRESSOR_PACKAGE_MARKER(format, ...) do { \
-    static const bool enabled = std::getenv("FLASHINFER_COMPRESSOR_DEBUG_MARKER") != nullptr; \
-    if (enabled) { \
-        std::fprintf(stderr, format "\n", ##__VA_ARGS__); \
-        std::fflush(stderr); \
-    } \
-} while (0)
 #define OP_LOGD(...) ((void)0)
 #define OP_LOGI(...) ((void)0)
 #define OP_LOGW(...) ((void)0)

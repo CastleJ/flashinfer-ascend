@@ -108,8 +108,6 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
     compressorContext.stateCacheStrideDim0 = attrs->GetAttrPointer<int>(STATE_CACHE_STRIDE_DIM0_ATTR_INDEX);
     compressorContext.gradEnabled = attrs->GetAttrPointer<bool>(GRAD_ENABLED_ATTR_INDEX);
     compressorContext.batchConsistency = context.GetDeterministicLevel();
-    COMPRESSOR_PACKAGE_MARKER("[COMPRESSOR_ISSUE2_NEW_TILING] arch22 package loaded, cache_mode=%d",
-                              compressorContext.cacheMode == nullptr ? -1 : *compressorContext.cacheMode);
     OP_LOGD(context.GetNodeName(), "deterministic_level=%d", context.GetDeterministicLevel());
 
     OP_CHECK_IF(
