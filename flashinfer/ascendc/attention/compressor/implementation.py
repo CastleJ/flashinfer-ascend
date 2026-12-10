@@ -54,7 +54,10 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
             _tensor("wkv", "input", "bfloat16", ("CoffD", "H")),
             _tensor("wgate", "input", "bfloat16", ("CoffD", "H")),
             _tensor("state_cache", "input", "float32", ("Blocks", "BlockSize", "CacheD"), strided=True),
-            TensorParameter(\n                name="norm_weight", role="input", dtype="bfloat16", shape=("D",),\n                physical_layouts=("ND",),\n            ),
+            TensorParameter(
+                name="norm_weight", role="input", dtype="bfloat16", shape=("D",),
+                physical_layouts=("ND",),
+            ),
             _tensor("ape", "input", "float32", ("CmpRatio", "CoffD"), optional=True),
             TensorParameter(
                 name="state_block_table", role="input", dtype="int32", shape=("B", "TableCols"),
