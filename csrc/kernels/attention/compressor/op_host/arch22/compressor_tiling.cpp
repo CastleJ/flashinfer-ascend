@@ -263,6 +263,7 @@ ge::graphStatus CompressorTiling::SetScenarioInfo()
 
 ge::graphStatus CompressorTiling::SetRmsNormInfo()
 {
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] SetRmsNormInfo enter");
     rmsNormParams_->tmpBufferSize = 0U;
     rmsNormParams_->width = CMP_RMS_NORM_WIDTH;
     rmsNormParams_->epsilon = CMP_RMS_NORM_EPSILON;
@@ -275,12 +276,15 @@ ge::graphStatus CompressorTiling::SetRmsNormInfo()
     uint32_t maxTmpSize = 0U;
     uint32_t minTmpSize = 0U;
     const bool sizeOk = AscendC::GetRmsNormMaxMinTmpSize(srcShape, sizeof(float), maxTmpSize, minTmpSize);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] sizeOk=%d min=%u max=%u", static_cast<int>(sizeOk), minTmpSize, maxTmpSize);
     OP_CHECK_IF(!sizeOk || minTmpSize > CMP_RMS_NORM_TMP_BYTES,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "rms_norm_tmp",
                     std::to_string(minTmpSize), "must fit in 32768 bytes"),
                 return ge::GRAPH_FAILED);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] before tiling info");
     const bool tilingOk = AscendC::GetRmsNormTilingInfo(srcShape, srcShape, minTmpSize, sizeof(float),
                                                        rmsNormParams_->tiling);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tilingOk=%d", static_cast<int>(tilingOk));
     OP_CHECK_IF(!tilingOk, OP_LOGE_WITHOUT_REPORT(context_->opName, "GetRmsNormTilingInfo failed."),
                 return ge::GRAPH_FAILED);
     rmsNormParams_->tmpBufferSize = minTmpSize;
