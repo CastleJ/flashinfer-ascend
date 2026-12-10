@@ -98,6 +98,7 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
     OP_CHECK_IF(ConvertRequiredParams(context, compressorContext) != ge::GRAPH_SUCCESS, , return ge::GRAPH_FAILED);
     COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required params converted");
     ConvertOptionalParams(context, compressorContext);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] optional params converted");
 
     auto attrs = context.GetAttrs();
     OP_CHECK_IF(attrs == nullptr,
@@ -118,6 +119,7 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
         OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context.GetNodeName(), "workSpaceSize", "got from ge is nullptr"),
         return ge::GRAPH_FAILED);
     compressorContext.workSpaces = context.GetWorkspaceSizes(1);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] workspace pointer acquired");
 
     // Validate state_cache axis 1/2 contiguity via GetInputStride.
     // Only axis 0 non-contiguous is supported; axis 1 and 2 must be contiguous.
@@ -146,6 +148,7 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
 }
 
 ge::graphStatus CompressorTiling::GetNpuInfo()
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] ConvertContext complete");
 {
     OP_CHECK_IF(context_->platformInfo == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "platformInfo", "is nullptr"),
@@ -1175,16 +1178,22 @@ CMP_EXTERN_C ge::graphStatus TilingCompressorArch22(gert::TilingContext* context
         return ge::GRAPH_FAILED;
     }
     CompressorTiling compressorTiling(&compressorContext);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tiling object constructed");
     CompressorTilingData* tilingData = context->GetTilingData<CompressorTilingData>();
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] tiling data pointer acquired");
     OP_CHECK_IF(tilingData == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(compressorContext.opName, "tilingData", "is nullptr"),
                 return ge::GRAPH_FAILED);
     // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
     context->SetScheduleMode(BATCH_MODE_SCHEDULE);
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] schedule mode set");
     if (compressorTiling.RunBigKernelTiling(tilingData) != ge::GRAPH_SUCCESS) {
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] before RunBigKernelTiling");
         return ge::GRAPH_FAILED;
     }
     context->SetTilingKey(compressorContext.tilingKey);
+    }
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] after RunBigKernelTiling");
     context->SetBlockDim(compressorContext.blockDim);
     OP_LOGI(compressorContext.opName, "block dim: %u.", compressorContext.blockDim);
     return ge::GRAPH_SUCCESS;
