@@ -202,7 +202,8 @@ private:
     TBuf<TPosition::VECCALC> tmpBuf1;
     TBuf<TPosition::VECCALC> tmpBuf2;
     TBuf<TPosition::VECCALC> normWeightBuf;
-    LocalTensor<X_T> normWeightUb_;
+    LocalTensor<X_T> normWeightInputUb_;
+    LocalTensor<T> normWeightUb_;
     // in queue
     TQue<QuePosition::VECIN, 1> inputQue1;
     TQue<QuePosition::VECIN, 1> inputQue2;
@@ -226,7 +227,8 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::InitParams(const Con
 template <typename COMP>
 __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::Init(__gm__ uint8_t* x, __gm__ uint8_t* wKv,
                                                                  __gm__ uint8_t* wGate, __gm__ uint8_t* stateCache,
-                                                                 __gm__ uint8_t* ape, __gm__ uint8_t* stateBlockTable,
+                                                                 __gm__ uint8_t* normWeight, __gm__ uint8_t* ape,
+                                                                 __gm__ uint8_t* stateBlockTable,
                                                                  __gm__ uint8_t* cuSeqlens, __gm__ uint8_t* seqUsed,
                                                                  __gm__ uint8_t* startPos, __gm__ uint8_t* cmpKvOut,
                                                                  __gm__ uint8_t* softmaxScoreOut, __gm__ uint8_t* kvOut)
@@ -234,7 +236,6 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::Init(__gm__ uint8_t*
     stateBlockTableGm_.SetGlobalBuffer((__gm__ int32_t*)stateBlockTable);
     stateCacheGm_.SetGlobalBuffer((__gm__ T*)stateCache);
     normWeightGm_.SetGlobalBuffer((__gm__ X_T*)normWeight);
-    normWeightUb_ = normWeightBuf.Get<X_T>();
     hasApe_ = ape != nullptr;
     if (hasApe_) {
         apeGm_.SetGlobalBuffer((__gm__ T*)ape);
@@ -263,7 +264,9 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::InitBuffers(TPipe* p
     pipe->InitBuffer(inputQueApe, 1, BUFFER_SIZE_BYTE_16K);
     pipe->InitBuffer(tmpBuf1, BUFFER_SIZE_BYTE_32K);
     pipe->InitBuffer(tmpBuf2, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(normWeightBuf, CMP_RMS_NORM_WIDTH * sizeof(X_T));
+    pipe->InitBuffer(normWeightBuf, CMP_RMS_NORM_WIDTH * (sizeof(X_T) + sizeof(T)));
+    normWeightInputUb_ = normWeightBuf.Get<X_T>();
+    normWeightUb_ = normWeightBuf.Get<T>()[CMP_RMS_NORM_WIDTH];
     pipe->InitBuffer(outputQue1, 1, BUFFER_SIZE_BYTE_16K);
     PipeBarrier<PIPE_V>();
 }
@@ -1010,11 +1013,13 @@ __aicore__ inline void CompressorBlockVectorFullLoad<COMP>::ApplyFusedRmsNorm(
     const LocalTensor<uint8_t> normTmpUb = tmpUb.template ReinterpretCast<uint8_t>();
     const uint32_t segments = dDealSize / rmsNormParams_.width;
     for (uint32_t segment = 0; segment < segments; ++segment) {
-        DataCopy(normWeightUb_, normWeightGm_[weightStartIdx + segment * rmsNormParams_.width],
+        DataCopy(normWeightInputUb_, normWeightGm_[weightStartIdx + segment * rmsNormParams_.width],
                  rmsNormParams_.width);
         event_t eventIdMte2V = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
         SetFlag<HardEvent::MTE2_V>(eventIdMte2V);
         WaitFlag<HardEvent::MTE2_V>(eventIdMte2V);
+        Cast(normWeightUb_, normWeightInputUb_, RoundMode::CAST_NONE, rmsNormParams_.width);
+        PipeBarrier<PIPE_V>();
         for (uint32_t row = 0; row < rows; ++row) {
             const uint64_t offset = static_cast<uint64_t>(row) * dDealSize +
                                     static_cast<uint64_t>(segment) * rmsNormParams_.width;

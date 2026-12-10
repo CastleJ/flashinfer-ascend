@@ -37,7 +37,8 @@ def rms_norm_chunks(values, weight, width=RMS_NORM_WIDTH, epsilon=RMS_NORM_EPSIL
     segments = source.reshape(*source.shape[:-1], source.shape[-1] // width, width)
     rms = segments.square().mean(dim=-1, keepdim=True)
     normalized = segments * torch.rsqrt(rms + epsilon)
-    return (normalized * weight.float()).reshape_as(source)
+    weighted = normalized * weight.float().reshape(source.shape[-1] // width, width)
+    return weighted.reshape_as(source)
 
 
 def golden_with_ratio(x, wkv, wgate, norm_weight, cmp_ratio, ape=None):
