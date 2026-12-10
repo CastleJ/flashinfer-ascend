@@ -144,11 +144,11 @@ ge::graphStatus CompressorTiling::ConvertContext(gert::TilingContext& context, C
         }
     }
 
+    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] ConvertContext complete");
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus CompressorTiling::GetNpuInfo()
-    COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] ConvertContext complete");
 {
     OP_CHECK_IF(context_->platformInfo == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->opName, "platformInfo", "is nullptr"),
@@ -1187,13 +1187,13 @@ CMP_EXTERN_C ge::graphStatus TilingCompressorArch22(gert::TilingContext* context
     // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
     context->SetScheduleMode(BATCH_MODE_SCHEDULE);
     COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] schedule mode set");
-    if (compressorTiling.RunBigKernelTiling(tilingData) != ge::GRAPH_SUCCESS) {
     COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] before RunBigKernelTiling");
+    if (compressorTiling.RunBigKernelTiling(tilingData) != ge::GRAPH_SUCCESS) {
+        COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] RunBigKernelTiling failed");
         return ge::GRAPH_FAILED;
     }
-    context->SetTilingKey(compressorContext.tilingKey);
-    }
     COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] after RunBigKernelTiling");
+    context->SetTilingKey(compressorContext.tilingKey);
     context->SetBlockDim(compressorContext.blockDim);
     OP_LOGI(compressorContext.opName, "block dim: %u.", compressorContext.blockDim);
     return ge::GRAPH_SUCCESS;
