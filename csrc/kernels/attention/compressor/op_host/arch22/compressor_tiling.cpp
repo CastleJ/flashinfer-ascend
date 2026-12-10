@@ -465,8 +465,10 @@ ge::graphStatus CompressorTiling::RunBigKernelTiling(CompressorTilingData* tilin
                                                     std::bind(&CompressorTiling::SetRmsNormInfo, this),
                                                     std::bind(&CompressorTiling::SetWorkSpaceInfo, this),
                                                     std::bind(&CompressorTiling::SetScenarioInfo, this)};
-    for (const auto& func : requiredTilingFuncs) {
-        if (func() != ge::GRAPH_SUCCESS) {
+    for (size_t tilingStep = 0; tilingStep < requiredTilingFuncs.size(); ++tilingStep) {
+        COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required step %zu begin", tilingStep);
+        if (requiredTilingFuncs[tilingStep]() != ge::GRAPH_SUCCESS) {
+            COMPRESSOR_PACKAGE_MARKER("[RMS_DEBUG] required step %zu failed", tilingStep);
             return ge::GRAPH_FAILED;
         }
     }
