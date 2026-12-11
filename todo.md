@@ -28,9 +28,9 @@ Port Compressor into flashinfer-ascend with compact token output, 16-AIC A2 opti
 - A2 invalid rows zeroed; state_cache mutated; new tiling marker observed.
 - Device object SHA256 matches the original Issue package.
 - Compact output only: P50/P95 33.9005/35.401 us.
-- Fused weighted RMSNorm single operator at Issue shape: P50/P95 33.16/33.76 us.
-- Compact output + standalone NPU RMSNorm at Issue shape: P50/P95 39.50/40.25 us.
-- Six-case functional-equivalent msprof: fused is 1.66x-2.78x faster than the original chain; RMSNorm fusion saves 3.16-6.34 us in five cases and regresses 1.30 us in D04.
+- Fused weighted RMSNorm single operator at Issue shape, three-run pooled: P50/P95 35.41/36.24 us.
+- Compact output + standalone NPU RMSNorm at Issue shape, three-run pooled: P50/P95 39.75/41.25 us.
+- Six-case functional-equivalent msprof: fused is 1.66x-2.78x faster than the original chain; the target I01 fusion gain is 4.34 us over 360 pooled samples. D04 fusion delta is inconclusive.
 - Issue original full chain: 152.20 us in one device trace; P95 unavailable.
 - ATK: 1000 executed, 0 execution failures, 993 accuracy pass, 7 known state accumulation tolerance failures (`11, 175, 185, 393, 709, 746, 777`).
 - A2 final package SHA256: `dc70c869e15702f326a9124b1b2d2c6e7e91b6889e306219bc6fa5de39beab78`.
