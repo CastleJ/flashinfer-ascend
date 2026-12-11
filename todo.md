@@ -30,6 +30,7 @@ Port Compressor into flashinfer-ascend with compact token output, 16-AIC A2 opti
 - Compact output only: P50/P95 33.9005/35.401 us.
 - Fused weighted RMSNorm single operator: P50/P95 33.36/34.08 us.
 - Compact output + separate weighted RMSNorm chain: P50/P95 66.25/68.75 us.
+- Six-case multi-point msprof: fused is 1.66x-2.78x faster than the original full chain; RMSNorm adds about 0-14.42 us versus compact-only depending on output-row count.
 - Issue original full chain: 152.20 us in one device trace; P95 unavailable.
 - ATK: 1000 executed, 0 execution failures, 993 accuracy pass, 7 known state accumulation tolerance failures (`11, 175, 185, 393, 709, 746, 777`).
 - A2 final package SHA256: `dc70c869e15702f326a9124b1b2d2c6e7e91b6889e306219bc6fa5de39beab78`.
