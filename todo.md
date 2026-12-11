@@ -1,7 +1,7 @@
-# Task: Port Compressor A2/A3 C2 ring adaptation
+# Task: Port Compressor A2/A3 compact output with fused weighted RMSNorm
 
 ## Goal
-Port the Compressor output adaptation and 16-AIC optimization into flashinfer-ascend using its authoring and AOT conventions.
+Port Compressor into flashinfer-ascend with compact token output, 16-AIC A2 optimization, and fused per-128-column weighted RMSNorm, while preserving A2/A3 support.
 
 ## Checklist
 - [x] Review recent arch22 operator PR patterns and identify minimal Compressor source closure.
@@ -16,20 +16,27 @@ Port the Compressor output adaptation and 16-AIC optimization into flashinfer-as
 - [x] Analyze and classify regression failures.
 - [x] Record final validation evidence and prepare the PR summary.
 - [x] Build the final A3 package, push the branch, and create draft PR #59.
+- [x] Replace the final LayerNorm experiment with weighted RMSNorm and validate the A2 package.
+- [x] Run the 1000-case RMSNorm ATK regression and classify the remaining failures.
+- [x] Profile compact-only versus fused RMSNorm and record equivalent-chain comparisons.
 
 ## Validation status
 - A2/A3 AOT declarations frozen from the latest source.
 - A2 final package built successfully after the optional/alias and output-shape fixes.
-- Focused tests: 28 passed.
+- Final focused tests: 7 passed; `git diff --check` passed.
 - A2 clean-process smoke: passed.
 - A2 invalid rows zeroed; state_cache mutated; new tiling marker observed.
 - Device object SHA256 matches the original Issue package.
-- msprof P50/P95: 31.31/32.361 us; Block Num: 16.
-- ATK: 1000 executed, 1000 successful, 991 accuracy pass, 9 same known FP32 state tolerance failures.
-- A3 `Ascend910C` package built successfully (1 built, 0 failed); SHA256 `e6c99abd15eefc8c77e33f8e3f2f441a64c9bdba3a75cb8484205e39239bfc88`.
-- A3 device validation remains unavailable because no A3 host is present.
+- Compact output only: P50/P95 33.9005/35.401 us.
+- Fused weighted RMSNorm single operator: P50/P95 33.36/34.08 us.
+- Compact output + separate weighted RMSNorm chain: P50/P95 66.25/68.75 us.
+- Issue original full chain: 152.20 us in one device trace; P95 unavailable.
+- ATK: 1000 executed, 0 execution failures, 993 accuracy pass, 7 known state accumulation tolerance failures (`11, 175, 185, 393, 709, 746, 777`).
+- A2 final package SHA256: `dc70c869e15702f326a9124b1b2d2c6e7e91b6889e306219bc6fa5de39beab78`.
+- A3 `Ascend910C` package built successfully; SHA256 `707f80e2f6c720777a9acc629669cb76c973c8f43a9b9cb1839120a7887ed17c`. A3 device validation remains unavailable.
 - Draft PR: https://github.com/xuanyuandy/flashinfer-ascend/pull/59.
-- ATK evidence: D:\Code\SYNC_FILE\Compressor\FlashInfer_ATK_1000_20261209.
+- Final evidence: `D:\Code\SYNC_FILE\Compressor\FlashInfer_FusedRMSNorm_20261210`.
+- Corrected three-version report: `final_evidence\三版本性能对比.md`.
 
 ## Progress
 11/11
