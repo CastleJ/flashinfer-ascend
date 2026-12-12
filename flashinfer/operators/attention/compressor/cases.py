@@ -3,7 +3,6 @@
 import torch
 
 
-RMS_NORM_WIDTH = 128
 RMS_NORM_EPSILON = 1.0e-6
 
 CASE_PARAMETERS = (
@@ -29,16 +28,13 @@ def _compress_grouped(values, ratio):
     return (groups * weights).sum(dim=1), weights, groups
 
 
-def rms_norm_chunks(values, weight, width=RMS_NORM_WIDTH, epsilon=RMS_NORM_EPSILON):
-    """Apply weighted RMSNorm to each contiguous row segment."""
-    if values.shape[-1] % width or weight.shape != (values.shape[-1],):
-        raise ValueError("RMSNorm weight and segment width must match the compressed dimension")
+def rms_norm(values, weight, epsilon=RMS_NORM_EPSILON):
+    """Apply weighted RMSNorm over every complete row."""
+    if weight.shape != (values.shape[-1],):
+        raise ValueError("RMSNorm weight must match the compressed dimension")
     source = values.float()
-    segments = source.reshape(*source.shape[:-1], source.shape[-1] // width, width)
-    rms = segments.square().mean(dim=-1, keepdim=True)
-    normalized = segments * torch.rsqrt(rms + epsilon)
-    weighted = normalized * weight.float().reshape(source.shape[-1] // width, width)
-    return weighted.reshape_as(source)
+    rms = source.square().mean(dim=-1, keepdim=True)
+    return source * torch.rsqrt(rms + epsilon) * weight.float()
 
 
 def golden_with_ratio(x, wkv, wgate, norm_weight, cmp_ratio, ape=None):
@@ -52,7 +48,7 @@ def golden_with_ratio(x, wkv, wgate, norm_weight, cmp_ratio, ape=None):
     compressed, weights, groups = _compress_grouped(kv, cmp_ratio)
     score_groups = score[:score.shape[0] // cmp_ratio * cmp_ratio].reshape(
         -1, cmp_ratio, score.shape[-1])
-    return rms_norm_chunks(compressed, norm_weight), weights, groups
+    return rms_norm(compressed, norm_weight), weights, groups
 
 
 def sample(torch_module, torch_npu, **configuration):

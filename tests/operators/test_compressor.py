@@ -50,12 +50,20 @@ def test_cpu_oracle_shapes_and_softmax():
     torch.testing.assert_close(expected[1].sum(1), torch.ones((3, 512)))
 
 
-def test_cpu_oracle_rms_norm_is_independent_per_128_channels():
-    values = torch.randn((7, 512)) * 3 + 4
+def test_cpu_oracle_rms_norm_uses_full_compressed_row():
+    segments = torch.stack((
+        torch.ones((2, 128)) * 1.0,
+        torch.ones((2, 128)) * 2.0,
+        torch.ones((2, 128)) * 4.0,
+        torch.ones((2, 128)) * 8.0,
+    ), dim=1)
+    values = segments.reshape(2, 512)
     weight = torch.rand((512,)) * 0.5 + 0.75
-    normalized = cases.rms_norm_chunks(values, weight)
-    segments = normalized.reshape(7, 4, 128)
-    expected = values.reshape(7, 4, 128) * torch.rsqrt(
-        values.reshape(7, 4, 128).square().mean(-1, keepdim=True) + 1.0e-6
-    ) * weight.reshape(4, 128)
-    torch.testing.assert_close(segments, expected, atol=2e-6, rtol=2e-6)
+    normalized = cases.rms_norm(values, weight)
+    row_rms = values.square().mean(-1, keepdim=True)
+    expected = values * torch.rsqrt(row_rms + 1.0e-6) * weight
+    torch.testing.assert_close(normalized, expected, atol=2e-6, rtol=2e-6)
+    per_128 = values.reshape(2, 4, 128)
+    wrong = per_128 * torch.rsqrt(per_128.square().mean(-1, keepdim=True) + 1.0e-6)
+    wrong = (wrong * weight.reshape(4, 128)).reshape_as(values)
+    assert not torch.allclose(normalized, wrong, atol=2e-2, rtol=2e-2)

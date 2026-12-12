@@ -271,9 +271,9 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::InitBuffers(TPipe* pipe)
     pipe->InitBuffer(tmpBuff2, BUFFER_SIZE_BYTE_64K);
     pipe->InitBuffer(outputQue1, 1, BUFFER_SIZE_BYTE_16K);
     pipe->InitBuffer(apeBuf, BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(normWeightBuf, CMP_RMS_NORM_WIDTH * (sizeof(X_T) + sizeof(T)));
+    pipe->InitBuffer(normWeightBuf, constInfo_.headDim * (sizeof(X_T) + sizeof(T)));
     normWeightInputUb_ = normWeightBuf.Get<X_T>();
-    normWeightUb_ = normWeightBuf.Get<T>()[CMP_RMS_NORM_WIDTH];
+    normWeightUb_ = normWeightBuf.Get<T>()[constInfo_.headDim];
     apeUb = apeBuf.Get<T>();
     PipeBarrier<PIPE_V>();
 }
@@ -1033,27 +1033,22 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::ApplyFusedRmsNorm(
     const LocalTensor<T>& input, const LocalTensor<T>& output, const LocalTensor<T>& tmpUb, uint32_t rows,
     uint32_t dDealSize, uint32_t weightStartIdx)
 {
-    if (rmsNormParams_.tmpBufferSize == 0U || dDealSize == 0U ||
-        dDealSize % rmsNormParams_.width != 0U) {
+    if (rmsNormParams_.tmpBufferSize == 0U || dDealSize != rmsNormParams_.width ||
+        weightStartIdx != 0U) {
         return;
     }
     const LocalTensor<uint8_t> normTmpUb = tmpUb.template ReinterpretCast<uint8_t>();
-    const uint32_t segments = dDealSize / rmsNormParams_.width;
-    for (uint32_t segment = 0; segment < segments; ++segment) {
-        DataCopy(normWeightInputUb_, normWeightGm_[weightStartIdx + segment * rmsNormParams_.width],
-                 rmsNormParams_.width);
-        event_t eventIdMte2V = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
-        SetFlag<HardEvent::MTE2_V>(eventIdMte2V);
-        WaitFlag<HardEvent::MTE2_V>(eventIdMte2V);
-        Cast(normWeightUb_, normWeightInputUb_, RoundMode::CAST_NONE, rmsNormParams_.width);
+    DataCopy(normWeightInputUb_, normWeightGm_, rmsNormParams_.width);
+    event_t eventIdMte2V = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
+    SetFlag<HardEvent::MTE2_V>(eventIdMte2V);
+    WaitFlag<HardEvent::MTE2_V>(eventIdMte2V);
+    Cast(normWeightUb_, normWeightInputUb_, RoundMode::CAST_NONE, rmsNormParams_.width);
+    PipeBarrier<PIPE_V>();
+    for (uint32_t row = 0; row < rows; ++row) {
+        const uint64_t offset = static_cast<uint64_t>(row) * dDealSize;
+        AscendC::RmsNorm<float, false>(output[offset], input[offset], normWeightUb_, normTmpUb,
+                                        rmsNormParams_.epsilon, rmsNormParams_.tiling);
         PipeBarrier<PIPE_V>();
-        for (uint32_t row = 0; row < rows; ++row) {
-            const uint64_t offset = static_cast<uint64_t>(row) * dDealSize +
-                                    static_cast<uint64_t>(segment) * rmsNormParams_.width;
-            AscendC::RmsNorm<float, false>(output[offset], input[offset], normWeightUb_, normTmpUb,
-                                            rmsNormParams_.epsilon, rmsNormParams_.tiling);
-            PipeBarrier<PIPE_V>();
-        }
     }
 }
 
@@ -1332,6 +1327,12 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::CalcGroupInfo(const Vec1
     splitInfo.dBaseSize = constInfo_.headDim % CMP_RMS_NORM_WIDTH == 0U ?
                               min(constInfo_.headDim, CMP_RMS_NORM_WIDTH) :
                               constInfo_.headDim / min(FloorPow2(aiCoreNum), CeilPow2(CeilDivT(aiCoreNum, info.dealTcNum)));
+    if (constInfo_.cmpRatio <= 4U) {
+        // A full D tile lets one AIV compute the same RMS statistic for the
+        // complete compressed row. Wider compression ratios use the existing
+        // tiled path and need a row-wide reduction before they can be normalized.
+        splitInfo.dBaseSize = constInfo_.headDim;
+    }
     // 32B(8个FP32)对齐的UB列窗口上限（同 arch35 NORMAL 修复）：dBaseSize 超过它时
     // CalcTilingStrategy 的 dSplitSize = dBaseSize/dLoopCount 整数除法会切出非32B
     // 对齐的列窗口（DataCopy blockLen/srcGap 整数除法错位 → 数据错乱）。

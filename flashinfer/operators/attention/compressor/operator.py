@@ -99,8 +99,8 @@ OPERATOR = OperatorDefinition(
     validate_values=validate_values,
     description=(
         "A2/A3 Compressor migrated from ops-transformer attention/compressor. "
-        "Compresses KV and gate states into cmp_kv, applies fused weighted RMSNorm to each "
-        "contiguous 128-column segment, updates state_cache in place, and returns "
+        "Compresses KV and gate states into cmp_kv, applies fused weighted RMSNorm across "
+        "the complete compressed head dimension, updates state_cache in place, and returns "
         "float32 softmax_score and kv intermediates. For TH ring-buffer "
         "inference with cmp_ratio=2, coff=1, cache_mode=2 and grad_enabled=false, "
         "cmp_kv uses token-aligned [T,D] output; invalid rows are zeroed."

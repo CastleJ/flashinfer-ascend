@@ -262,20 +262,17 @@ ge::graphStatus CompressorTiling::SetScenarioInfo()
 ge::graphStatus CompressorTiling::SetRmsNormInfo()
 {
     rmsNormParams_->tmpBufferSize = 0U;
-    rmsNormParams_->width = CMP_RMS_NORM_WIDTH;
+    rmsNormParams_->width = baseParams_->headDim;
     rmsNormParams_->epsilon = CMP_RMS_NORM_EPSILON;
-    if (baseParams_->headDim % CMP_RMS_NORM_WIDTH != 0U) {
-        return ge::GRAPH_SUCCESS;
-    }
-
-    std::vector<int64_t> shapeVec = {1, 1, CMP_RMS_NORM_WIDTH};
+    std::vector<int64_t> shapeVec = {1, 1, static_cast<int64_t>(baseParams_->headDim)};
     AscendC::TensorShape srcShape(shapeVec);
     uint32_t maxTmpSize = 0U;
     uint32_t minTmpSize = 0U;
     const bool sizeOk = AscendC::GetRmsNormMaxMinTmpSize(srcShape, sizeof(float), maxTmpSize, minTmpSize);
-    OP_CHECK_IF(!sizeOk || minTmpSize > CMP_RMS_NORM_TMP_BYTES,
+    OP_CHECK_IF(!sizeOk || minTmpSize > CMP_RMS_NORM_TMP_BYTES ||
+                    baseParams_->headDim > CMP_RMS_NORM_TMP_BYTES / (2U * sizeof(float)),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->opName, "rms_norm_tmp",
-                    std::to_string(minTmpSize), "must fit in 32768 bytes"),
+                    std::to_string(minTmpSize), "must fit the 32768-byte scratch limit and full-row UB budget"),
                 return ge::GRAPH_FAILED);
     const bool tilingOk = AscendC::GetRmsNormTilingInfo(srcShape, srcShape, minTmpSize, sizeof(float),
                                                        rmsNormParams_->tiling);
@@ -283,7 +280,7 @@ ge::graphStatus CompressorTiling::SetRmsNormInfo()
                 return ge::GRAPH_FAILED);
     rmsNormParams_->tmpBufferSize = minTmpSize;
     OP_LOGI(context_->opName, "fused RMSNorm tiling: width=%u, tmp=%u bytes.",
-            CMP_RMS_NORM_WIDTH, minTmpSize);
+            rmsNormParams_->width, minTmpSize);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -367,8 +364,7 @@ ge::graphStatus CompressorTiling::SetInnerSplitInfo()
         } else {
             innerSplitParams_->mBaseSize = 256;
         }
-        innerSplitParams_->dBaseSize =
-            baseParams_->headDim % CMP_RMS_NORM_WIDTH == 0U ? CMP_RMS_NORM_WIDTH : 64U;
+        innerSplitParams_->dBaseSize = baseParams_->headDim;
     }
     return ge::GRAPH_SUCCESS;
 }
