@@ -50,7 +50,10 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
     ),
     binding=NativeBinding(
         tensors=(
-            _tensor("x", "input", "bfloat16", ("T", "H")),
+            TensorParameter(
+                name="x", role="input", dtype="bfloat16", shape=("T", "H"),
+                physical_layouts=("ND",), shape_alternatives=(("B", "S", "H"),),
+            ),
             _tensor("wkv", "input", "bfloat16", ("CoffD", "H")),
             _tensor("wgate", "input", "bfloat16", ("CoffD", "H")),
             _tensor("state_cache", "input", "float32", ("Blocks", "BlockSize", "CacheD"), strided=True),
@@ -66,14 +69,26 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
             _tensor("cu_seqlens", "input", "int32", ("BP1",), optional=True),
             _tensor("seqused", "input", "int32", ("B",), optional=True),
             _tensor("start_pos", "input", "int32", ("B",), optional=True),
-            _tensor("cmp_kv", "output", "bfloat16", ("CmpRows", "D")),
+            TensorParameter(
+                name="cmp_kv", role="output", dtype="bfloat16", shape=("CmpRows", "D"),
+                physical_layouts=("ND",), shape_alternatives=(("B", "CmpRows", "D"),),
+            ),
             _tensor("state_cache_out", "output", "float32", ("Blocks", "BlockSize", "CacheD"),
                     strided=True, alias="state_cache"),
-            _tensor("softmax_score", "output", "float32", ("AuxRows", "CoffCmp", "D")),
-            _tensor("kv", "output", "float32", ("AuxRows", "CoffCmp", "D")),
+            TensorParameter(
+                name="softmax_score", role="output", dtype="float32",
+                shape=("AuxRows", "CoffCmp", "D"), physical_layouts=("ND",),
+                shape_alternatives=(("B", "CmpRows", "CoffCmp", "D"),),
+            ),
+            TensorParameter(
+                name="kv", role="output", dtype="float32",
+                shape=("AuxRows", "CoffCmp", "D"), physical_layouts=("ND",),
+                shape_alternatives=(("B", "CmpRows", "CoffCmp", "D"),),
+            ),
         ),
         dimensions=(
             ShapeConstraint("T", 1, 1048576),
+            ShapeConstraint("S", 1, 1048576),
             ShapeConstraint("H", 1024, 10240),
             ShapeConstraint("CoffD", 128, 10240),
             ShapeConstraint("Blocks", 1, 1048576),

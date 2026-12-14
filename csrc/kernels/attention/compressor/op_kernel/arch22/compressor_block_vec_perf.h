@@ -1037,6 +1037,16 @@ __aicore__ inline void CompressorBlockVectorPerf<COMP>::ApplyFusedRmsNorm(
         weightStartIdx != 0U) {
         return;
     }
+    if constexpr (X_DTYPE) {
+        // Match the model's BF16 pooling boundary before FP32 RMSNorm.
+        // The output buffer is free until normalization starts.
+        const uint32_t count = rows * dDealSize;
+        auto pooledBf16 = output.template ReinterpretCast<bfloat16_t>();
+        Cast(pooledBf16, input, RoundMode::CAST_RINT, count);
+        PipeBarrier<PIPE_V>();
+        Cast(input, pooledBf16, RoundMode::CAST_NONE, count);
+        PipeBarrier<PIPE_V>();
+    }
     const LocalTensor<uint8_t> normTmpUb = tmpUb.template ReinterpretCast<uint8_t>();
     DataCopy(normWeightInputUb_, normWeightGm_, rmsNormParams_.width);
     event_t eventIdMte2V = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
