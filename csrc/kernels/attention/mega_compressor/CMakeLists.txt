@@ -2,8 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(flashinfer_mega_compressor LANGUAGES CXX)
 include(GNUInstallDirs)
 
-# This host-only library reuses the three separately installed Ascend C
-# packages. It does not register a fourth device kernel or replace their APIs.
+# The host wrapper submits FiMegaCompressor from the matching AOT package.
 set(ASCEND_HOME_PATH "$ENV{ASCEND_HOME_PATH}" CACHE PATH "CANN toolkit root")
 find_path(CANN_INCLUDE_DIR aclnn/aclnn_base.h HINTS "${ASCEND_HOME_PATH}/include"
           NO_DEFAULT_PATH)

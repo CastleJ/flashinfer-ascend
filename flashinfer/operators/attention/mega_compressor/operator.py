@@ -1,4 +1,4 @@
-"""Functional composition of QW, Compressor and Index-K/long-KV."""
+"""Single-kernel fusion of QW, Compressor and Index-K/long-KV."""
 
 from flashinfer.operators import OperatorDefinition
 
@@ -139,29 +139,38 @@ def _mega_compressor_impl(
         coff, cache_mode, grad_enabled, softmax_scale, norm_eps,
         check_device=True,
     )
-    from flashinfer import indexer_prologue_qw
-    from flashinfer.operators.attention.compressor import compressor
-    from flashinfer.attention.indexer_prologue import indexer_prologue_k
+    return _submit_fused(
+        x, qr, wq_b_nz, wq_b_scale, w_w, rope_sin, rope_cos, wkv, wgate,
+        state_cache, norm_weight, w_k, norm_weight_k, cache_index, index_kv_cache,
+        index_kv_descale_cache, long_kv_cache, state_block_table, cu_seqlens,
+        seqused, start_pos, ape, cmp_ratio=cmp_ratio, coff=coff, cache_mode=cache_mode,
+        grad_enabled=grad_enabled, softmax_scale=softmax_scale, norm_eps=norm_eps,
+    )
 
-    # QW and Compressor are independent functional stages in this version.
-    q, q_descale, weights = indexer_prologue_qw(
-        x, qr, wq_b_nz, wq_b_scale, w_w, rope_sin, rope_cos,
-        softmax_scale=softmax_scale,
-    )
-    latent, _, _ = compressor(
-        x, wkv, wgate, state_cache, norm_weight, cmp_ratio,
-        ape=ape, state_block_table=state_block_table,
-        cu_seqlens=cu_seqlens, seqused=seqused, start_pos=start_pos,
-        coff=coff, cache_mode=cache_mode, grad_enabled=grad_enabled,
-    )
-    tokens = int(x.shape[0])
-    indexer_prologue_k(
-        latent, w_k, norm_weight_k,
-        rope_sin.view(tokens, 1, 1, -1), rope_cos.view(tokens, 1, 1, -1),
-        cache_index, index_kv_cache, index_kv_descale_cache, long_kv_cache,
-        norm_eps=norm_eps,
-    )
-    return q, q_descale, weights
+
+def _submit_fused(*inputs, **attributes):
+    from dataclasses import replace
+    import torch
+    from flashinfer.runtime import InferenceSpec, build_signature, current_hardware, dispatch
+    from flashinfer.runtime.runner import run_selected
+
+    from flashinfer.attention.indexer_prologue import _ensure_nd
+
+    caches = tuple(_ensure_nd(tensor, name)
+                   for tensor, name in zip(inputs[14:17], MUTATES_ARGS[1:]))
+    inputs = inputs[:14] + caches + inputs[17:]
+    shapes = _output_shapes(inputs[0], inputs[2], inputs[4])
+    outputs = tuple(inputs[0].new_empty(shape, dtype=dtype)
+                    for shape, dtype in zip(shapes, (torch.int8, torch.float16, torch.float32)))
+    tensors = inputs + outputs + (inputs[9], inputs[14], inputs[15], inputs[16])
+    request = build_signature(
+        OP, tensors, inference=InferenceSpec(compute_dtype="bfloat16", accumulator_dtype="float32"),
+        specializations=attributes)
+    request = replace(request, dtypes=tuple(
+        "none" if t is None else dtype for t, dtype in zip(tensors, request.dtypes)))
+    decision = dispatch(request, current_hardware(), backend="ascendc")
+    run_selected(decision.kernel_id, *tensors, **attributes)
+    return outputs
 
 
 def _meta(
@@ -213,7 +222,7 @@ def mega_compressor(
     cache_mode=2, grad_enabled=False, softmax_scale=128 ** -0.5,
     norm_eps=1.0e-6,
 ):
-    """Call the single PyTorch-facing functional chain operator."""
+    """Call the fused MegaCompressor kernel."""
     import torch
 
     from flashinfer.aclnn._ops import ensure_registered
@@ -236,7 +245,7 @@ OPERATOR = OperatorDefinition(
     torch_declarations=torch_declarations,
     output_names=OUTPUT_NAMES,
     description=(
-        "Functional composition of caller-prequantized IndexPrologueQW, "
+        "Single-kernel fusion of caller-prequantized IndexPrologueQW, "
         "Compressor and Index-K/long-KV. Returns q, q_descale and FP32 weights; "
         "mutates state_cache and the three caller-owned KV caches."
     ),

@@ -8,25 +8,7 @@
 #include "opdev/op_dfx.h"
 
 namespace {
-OP_TYPE_REGISTER(FiIndexerPrologueQWPrequantized);
-OP_TYPE_REGISTER(Compressor);
-OP_TYPE_REGISTER(FiIndexerPrologueK);
-
-constexpr uint64_t kWorkspaceAlignment = 512;
-
-// QW's current kernel ABI declares four writable scratch tensors as inputs.
-// The executor allocator only assigns offsets to allocations with a producer.
-bool AssignScratch(const aclTensor* tensor, uint64_t elementBytes, uint64_t& end)
-{
-    const uint64_t bytes = static_cast<uint64_t>(tensor->Numel()) * elementBytes;
-    if (end > std::numeric_limits<uint64_t>::max() - bytes - 2 * kWorkspaceAlignment) {
-        return false;
-    }
-    end = (end + kWorkspaceAlignment - 1) & ~(kWorkspaceAlignment - 1);
-    tensor->SetWorkspaceOffset(end);
-    end += bytes + kWorkspaceAlignment;
-    return true;
-}
+OP_TYPE_REGISTER(FiMegaCompressor);
 
 bool HasDenseStrides(const aclTensor* tensor, size_t firstAxis = 0)
 {
@@ -144,7 +126,8 @@ extern "C" aclnnStatus aclnnFiMegaCompressorGetWorkspaceSize(
         return ACLNN_SUCCESS;
     }
     // Only the token-aligned TH Compressor path can reuse this [T,D] latent directly.
-    if (cmpRatio != 2 || coff != 1 || cacheMode != 2 || gradEnabled || cuSeqlens == nullptr ||
+    if (h != 5120 || r != 1280 || width != 4096 || heads != 32 || d != 512 ||
+        cmpRatio != 2 || coff != 1 || cacheMode != 2 || gradEnabled || cuSeqlens == nullptr ||
         cuSeqlens->GetViewShape().GetDimNum() != 1 || state->GetViewShape().GetDimNum() != 3 ||
         !HasShape(wkv, {d, h}) || !HasShape(wgate, {d, h}) || !HasShape(gamma, {d}) ||
         !HasShape(cacheIndex, {t, 2}) || !IsNzWeight(wqBNz, r, width) || !HasDenseStrides(state, 1)) {
@@ -162,7 +145,6 @@ extern "C" aclnnStatus aclnnFiMegaCompressorGetWorkspaceSize(
         }
     }
     const auto stateStride = state->GetViewStrides()[0];
-    // The Compressor host tiling reads this integer attribute as a signed int.
     if (stateStride > std::numeric_limits<int32_t>::max()) {
         return ACLNN_ERR_PARAM_INVALID;
     }
@@ -170,32 +152,17 @@ extern "C" aclnnStatus aclnnFiMegaCompressorGetWorkspaceSize(
     if (batches <= 0 || batches > 4096 || !HasShape(blockTable, {batches})) {
         return ACLNN_ERR_PARAM_INVALID;
     }
-    const float wScale = static_cast<float>(softmaxScale / std::sqrt(static_cast<double>(heads)));
+    const float wScale = static_cast<float>(softmaxScale);
     const float eps = static_cast<float>(normEps);
     if (!std::isfinite(wScale) || !std::isfinite(eps) || eps <= 0.F) {
         return ACLNN_ERR_PARAM_INVALID;
     }
-    const auto auxRows = t / cmpRatio + batches;
     auto owner = CREATE_EXECUTOR();
     auto* executor = owner.get();
     if (executor == nullptr) {
         return ACLNN_ERR_INNER_CREATE_EXECUTOR;
     }
-    // The manually assigned QW offsets are per executor; avoid caching an
-    // incomplete workspace plan before the scratch region has been added.
     executor->AbandonCache(true);
-    const auto* activationQ = executor->AllocTensor({t, r}, op::DataType::DT_INT8);
-    const auto* activationScale = executor->AllocTensor({t}, op::DataType::DT_FLOAT);
-    const auto* qb = executor->AllocTensor({t, width}, op::DataType::DT_BF16);
-    const auto* wb = executor->AllocTensor({t, heads}, op::DataType::DT_BF16);
-    const auto* latent = executor->AllocTensor({t, d}, op::DataType::DT_BF16);
-    const auto* scores = executor->AllocTensor({auxRows, coff * cmpRatio, d}, op::DataType::DT_FLOAT);
-    const auto* kv = executor->AllocTensor({auxRows, coff * cmpRatio, d}, op::DataType::DT_FLOAT);
-    for (const auto* tensor : {activationQ, activationScale, qb, wb, latent, scores, kv}) {
-        if (tensor == nullptr) {
-            return ACLNN_ERR_INNER_NULLPTR;
-        }
-    }
     // The QW tiler needs logical dimensions, while the device still reads the
     // original NZ data. Apply that metadata only to an executor-owned view.
     auto* logicalWeight = executor->CreateView(wqBNz, wqBNz->GetViewShape(), wqBNz->GetViewShape(),
@@ -206,18 +173,6 @@ extern "C" aclnnStatus aclnnFiMegaCompressorGetWorkspaceSize(
     logicalWeight->SetOriginalShape(wqBNz->GetViewShape());
     logicalWeight->SetStorageShape(wqBNz->GetViewShape());
     logicalWeight->SetStorageFormat(wqBNz->GetStorageFormat());
-    auto status = ADD_TO_LAUNCHER_LIST_AICORE(FiIndexerPrologueQWPrequantized,
-        OP_INPUT(qr, activationQ, logicalWeight, logicalWeight, wqBScale, activationScale, qb, x, wW, wb, sin, cos),
-        OP_OUTPUT(q, qDescale, weights), OP_ATTR(wScale));
-    if (status != ACLNN_SUCCESS) {
-        return status;
-    }
-    status = ADD_TO_LAUNCHER_LIST_AICORE(Compressor,
-        OP_INPUT(x, wkv, wgate, state, gamma, ape, blockTable, cuSeqlens, seqused, startPos),
-        OP_OUTPUT(latent, state, scores, kv), OP_ATTR(cmpRatio, coff, cacheMode, stateStride, gradEnabled));
-    if (status != ACLNN_SUCCESS) {
-        return status;
-    }
     // Keep the physical strides and offset while presenting the logical shape
     // to the tiler. Both input and output use the exact same view object.
     const auto cacheView = [executor](const aclTensor* tensor) -> aclTensor* {
@@ -230,26 +185,21 @@ extern "C" aclnnStatus aclnnFiMegaCompressorGetWorkspaceSize(
         }
         return view;
     };
+    auto* stateView = cacheView(state);
     auto* keyView = cacheView(key);
     auto* scaleView = cacheView(scale);
     auto* longView = cacheView(longKv);
-    if (keyView == nullptr || scaleView == nullptr || longView == nullptr) {
+    if (!stateView || keyView == nullptr || scaleView == nullptr || longView == nullptr) {
         return ACLNN_ERR_INNER_NULLPTR;
     }
-    status = ADD_TO_LAUNCHER_LIST_AICORE(FiIndexerPrologueK,
-        OP_INPUT(latent, wK, gammaK, sin, cos, cacheIndex, keyView, scaleView, longView),
-        OP_OUTPUT(keyView, scaleView, longView), OP_ATTR(eps));
-    if (status != ACLNN_SUCCESS) {
-        return status;
-    }
-    uint64_t workspaceEnd = executor->GetWorkspaceSize();
-    if (!AssignScratch(activationQ, sizeof(int8_t), workspaceEnd) ||
-        !AssignScratch(activationScale, sizeof(float), workspaceEnd) ||
-        !AssignScratch(qb, sizeof(uint16_t), workspaceEnd) ||
-        !AssignScratch(wb, sizeof(uint16_t), workspaceEnd)) {
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-    *workspaceSize = workspaceEnd;
+
+    auto status = ADD_TO_LAUNCHER_LIST_AICORE(FiMegaCompressor,
+        OP_INPUT(x, qr, logicalWeight, wqBScale, wW, sin, cos, wkv, wgate, stateView, gamma, wK, gammaK,
+                 cacheIndex, keyView, scaleView, longView, blockTable, cuSeqlens, seqused, startPos, ape),
+        OP_OUTPUT(q, qDescale, weights, stateView, keyView, scaleView, longView),
+        OP_ATTR(cmpRatio, coff, cacheMode, gradEnabled, wScale, eps));
+    if (status != ACLNN_SUCCESS) return status;
+    *workspaceSize = executor->GetWorkspaceSize();
     owner.ReleaseTo(outExecutor);
     return ACLNN_SUCCESS;
 }

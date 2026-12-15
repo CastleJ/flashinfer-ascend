@@ -1,4 +1,4 @@
-"""Functional-stage MegaCompressor composition contract tests."""
+"""Single-kernel MegaCompressor contract tests."""
 
 from types import SimpleNamespace
 from importlib import import_module
@@ -38,10 +38,8 @@ def _cpu_inputs(tokens=2):
     )
 
 
-def test_functional_composition_passes_latent_and_shared_slot_mapping(monkeypatch):
+def test_fused_submission_preserves_inputs_mapping_and_cache_aliases(monkeypatch):
     inputs = _cpu_inputs()
-    order = []
-    latent = torch.empty((2, 512), dtype=torch.bfloat16)
     q_outputs = (
         torch.empty((2, 32, 128), dtype=torch.int8),
         torch.empty((2, 32), dtype=torch.float16),
@@ -64,31 +62,34 @@ def test_functional_composition_passes_latent_and_shared_slot_mapping(monkeypatc
     monkeypatch.setattr(indexer_module, "validate_indexer_prologue_k_call",
                         lambda *args, **kwargs: (2, 8, 64))
 
-    monkeypatch.setattr(flashinfer, "indexer_prologue_qw",
-                        lambda *args, **kwargs: order.append("qw") or q_outputs)
+    calls = []
 
-    def run_compressor(*args, **kwargs):
-        order.append("compressor")
-        assert args[0] is inputs["x"]
-        assert args[5] == 2
-        return latent, None, None
+    def unexpected_component(*args, **kwargs):
+        pytest.fail("Mega must submit one fused device task")
 
-    compressor_module = __import__(
-        "flashinfer.operators.attention.compressor", fromlist=["compressor"])
-    monkeypatch.setattr(compressor_module, "compressor", run_compressor)
-    def run_indexer(*args, **kwargs):
-        order.append("index_k")
-        assert args[0] is latent
-        assert args[5] is inputs["cache_index"]
-        assert args[6] is inputs["index_kv_cache"]
-        assert args[7] is inputs["index_kv_descale_cache"]
-        assert args[8] is inputs["long_kv_cache"]
+    compressor_module = import_module("flashinfer.operators.attention.compressor")
+    monkeypatch.setattr(flashinfer, "indexer_prologue_qw", unexpected_component)
+    monkeypatch.setattr(compressor_module, "compressor", unexpected_component)
+    monkeypatch.setattr(indexer_module, "indexer_prologue_k", unexpected_component)
 
-    monkeypatch.setattr(indexer_module, "indexer_prologue_k", run_indexer)
+    def submit(*args, **kwargs):
+        calls.append("mega")
+        assert len(args) == 22
+        for pos, name in enumerate(inputs):
+            assert args[pos] is inputs[name], name
+        assert args[21] is None
+        assert kwargs["cmp_ratio"] == 2
+        assert kwargs["coff"] == 1
+        assert kwargs["cache_mode"] == 2
+        assert kwargs["grad_enabled"] is False
+        return q_outputs
+
+    monkeypatch.setattr(mega_operator, "_submit_fused", submit)
     outputs = mega_operator._mega_compressor_impl(
         **inputs, cmp_ratio=2, coff=1, cache_mode=2)
+    assert calls == ["mega"]
+    assert len(outputs) == len(q_outputs)
     assert all(actual is expected for actual, expected in zip(outputs, q_outputs))
-    assert order == ["qw", "compressor", "index_k"]
 
 
 def test_zero_tokens_returns_shape_derived_empty_outputs_without_launches():
@@ -130,7 +131,7 @@ def test_meta_returns_only_qw_public_outputs():
 @torch.no_grad()
 def test_a2_functional_chain_matches_individual_operator_calls(
         npu_runtime, aot_runtime, graph_capture):
-    """Exercise all three compiled operators through the single public entry."""
+    """Compare one fused launch with the three independent references."""
     torch, torch_npu = npu_runtime
     from flashinfer.operators.attention.indexer_prologue_qw import cases as qw_cases
     from flashinfer.operators.attention.compressor import compressor

@@ -7,8 +7,7 @@
 extern "C" {
 #endif
 
-// The three component packages must be registered before the first ACL call.
-// This functional entry composes their existing kernels in one ACLNN executor.
+// Register the matching FiMegaCompressor package before the first ACL call.
 // For T>0 the Compressor inputs must select token-aligned TH inference.
 // Cache metadata and device-resident indices follow the component contracts:
 // views are writable and non-overlapping, and each slot is valid and unique
