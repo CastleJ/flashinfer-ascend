@@ -1,8 +1,9 @@
 # MegaCompressor single-kernel ACLNN entry
 
 Python and standalone ACLNN each launch one MIX_AIC_1_2 task per nonempty
-call. QW, Compressor and Index K run sequentially. Two full-core barriers
-protect scratch reuse. A separate BF16 latent slice feeds both K projection
+call. For short TH inputs, separate core groups compute QW and Compressor
+concurrently. Longer sequences use sequential projections within the same
+launch. A mixed barrier joins both branches before Index K. A separate BF16 latent slice feeds both K projection
 and long KV scatter. The API returns q, q_descale and FP32 weights and updates
 four caches in place. The empty path launches no kernel.
 

@@ -208,6 +208,7 @@ __aicore__ inline void QuantGroupMatmul<MT>::Init(GM_ADDR qr, GM_ADDR x, GM_ADDR
     if ASCEND_IS_AIV {
         coreIdx /= AscendC::GetTaskRation();
     }
+    coreIdx -= GetBlockNum() - tiling->get_coreNum();
     pipe = tPipeIn;
     InitUbBuffer();
 }

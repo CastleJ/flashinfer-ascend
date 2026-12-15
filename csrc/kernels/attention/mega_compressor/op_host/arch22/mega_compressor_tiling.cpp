@@ -144,7 +144,8 @@ constexpr uint64_t TILE_BYTES = BASE_M * HEAD_DIM * sizeof(uint16_t);
 int32_t SelectBaseM(int64_t tokens, uint64_t aicNum)
 {
     // One AIC wave: use the small-M path only when every tile fits on an AIC.
-    // Larger M keeps the clean baseM=16/baseK=64/VECIN path, avoiding extra waves.
+    // Keep the K post-processing wave short at 81..160 tokens on 20 AICs.
+    if (tokens > SMALL_BASE_M * aicNum && tokens <= 8 * aicNum) return 8;
     return (tokens + SMALL_BASE_M - 1) / SMALL_BASE_M <= static_cast<int64_t>(aicNum) ? SMALL_BASE_M : BASE_M;
 }
 
@@ -382,7 +383,12 @@ ge::graphStatus TilingMegaCompressor(gert::TilingContext* context)
         !matches(21, {2, 512})) return ge::GRAPH_FAILED;
 
     *data = MegaTiling{};
-    if (PlanQW(context, *data, T, cores, *scale) != ge::GRAPH_SUCCESS ||
+    // Short rows prioritize Compressor. Larger one-wave projections
+    // use eight AICs for QW so that all sixteen Q tiles fit in two rounds.
+    const uint32_t poolCores = T <= 16 ? 16 : 12;
+    const bool parallel = cores >= poolCores + 4 && T <= 128 && B <= 128;
+    const uint32_t qwCores = parallel ? cores - poolCores : cores;
+    if (PlanQW(context, *data, T, qwCores, *scale) != ge::GRAPH_SUCCESS ||
         PlanKey(context, *data, T, platform, cores, eps) != ge::GRAPH_SUCCESS) return ge::GRAPH_FAILED;
     auto& c = data->cmp;
     auto& b = c.baseParams;
@@ -402,7 +408,8 @@ ge::graphStatus TilingMegaCompressor(gert::TilingContext* context)
     w.dbWorkspaceRatio = 2;
     w.mm1KvResSize = w.mm1ScoreResSize = c.innerSplitParams.mBaseSize * b.headDim;
     w.vec1ResSize = w.mm1KvResSize * b.nSize;
-    w.stateCacheSnapshotOffset = 4ULL * 1024 * 1024 * cores;
+    w.stateCacheSnapshotOffset = parallel ? 2ULL * b.tokenSize * b.headDim * sizeof(float)
+                                         : 4ULL * 1024 * 1024 * cores;
     w.stateCacheSnapshotSize = T >= R ? B * 2 * INPUT_DIM * sizeof(float) : 0;
     auto& rms = c.rmsNormParams;
     rms.width = b.headDim;
@@ -415,8 +422,8 @@ ge::graphStatus TilingMegaCompressor(gert::TilingContext* context)
         !AscendC::GetRmsNormTilingInfo(shape, shape, rms.tmpBufferSize, sizeof(float), rms.tiling))
         return ge::GRAPH_FAILED;
 
-    // QW, pooling and K use the same scratch region across full-core barriers.
-    uint64_t end = 4ULL * BEST_BASE_N * BEST_BASE_M * sizeof(int32_t) * cores;
+    // Concurrent projections require disjoint scratch. K reuses the QW region after the join.
+    uint64_t end = 4ULL * BEST_BASE_N * BEST_BASE_M * sizeof(int32_t) * qwCores;
     auto reserve = [&](uint64_t bytes) {
         const auto start = end;
         end += (bytes + 511) & ~511ULL;
@@ -426,7 +433,8 @@ ge::graphStatus TilingMegaCompressor(gert::TilingContext* context)
     data->scales = reserve(T * sizeof(float));
     data->projection = reserve(T * Q_ELEMS * sizeof(uint16_t));
     data->wProjection = reserve(T * W_ELEMS * sizeof(uint16_t));
-    end = std::max(end, w.stateCacheSnapshotOffset + w.stateCacheSnapshotSize);
+    data->pool = qwCores == cores ? 0 : end;
+    end = std::max(end, data->pool + w.stateCacheSnapshotOffset + w.stateCacheSnapshotSize);
     data->latent = reserve(T * INPUT_DIM * sizeof(uint16_t));
     sizes[0] = platform.GetLibApiWorkSpaceSize() + end;
     context->SetBlockDim(cores);

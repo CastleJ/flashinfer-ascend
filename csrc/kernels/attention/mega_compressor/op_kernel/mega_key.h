@@ -203,17 +203,133 @@ public:
     {
         REGIST_MATMUL_OBJ(&pipe, GetSysWorkSpacePtr(), mm, &mmTiling);
         const int32_t totalTiles = (totalRows + baseM - 1) / baseM;
-        // Both AIVs must register before the idle client exits the KFC group.
+        // Both AIVs register with the Cube service. Client 0 projects K;
+        // client 1 rotates only the copy for long KV and never modifies latent.
         const int32_t core = GetBlockIdx() / GetTaskRation();
-        if (GetSubBlockIdx() != 0 || core >= usedCores) {
+        if (core >= usedCores) {
             return;
         }
         for (int32_t tile = core; tile < totalTiles;
              tile += usedCores) { // scalar-review: batch-control; core-strided tile loop
             InitTile(tile);
-            ProcessTile();
+            if (GetSubBlockIdx() == 0) {
+                ProcessTile();
+            } else {
+                PublishLong();
+            }
         }
-        mm.End();
+        if (GetSubBlockIdx() == 0) {
+            mm.End();
+        }
+    }
+
+    __aicore__ inline LocalTensor<int32_t> LoadSlots()
+    {
+        LocalTensor<int32_t> idx = inQueIdx.AllocTensor<int32_t>();
+        DataCopyExtParams cpIdx{1, static_cast<uint32_t>(rowCount * 2 * sizeof(int32_t)), 0, 0, 0};
+        DataCopyPadExtParams<int32_t> padIdx{false, 0, 0, 0};
+        DataCopyPad(idx, idxGm, cpIdx, padIdx);
+        inQueIdx.EnQue(idx);
+        idx = inQueIdx.DeQue<int32_t>();
+        // GetValue is a scalar consumer; queue handoff alone orders the vector pipeline.
+        const auto idxReady = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+        SetFlag<HardEvent::MTE2_S>(idxReady);
+        WaitFlag<HardEvent::MTE2_S>(idxReady);
+        return idx;
+    }
+
+    __aicore__ inline void PublishLong()
+    {
+        auto idx = LoadSlots();
+
+        for (int32_t i = 0; i < rowCount; ++i) {
+            PublishLongRow(i, bufX32.Get<float>(), idx);
+        }
+        inQueIdx.FreeTensor(idx);
+    }
+
+    __aicore__ inline void PublishLongRow(int32_t localRow, LocalTensor<float> f, LocalTensor<int32_t> idx)
+    {
+        const int32_t b = idx.GetValue(localRow * 2);
+        const int32_t s = idx.GetValue(localRow * 2 + 1);
+        if (b == -1 && s == -1) {
+            return;
+        }
+        const int32_t globalRow = rowBegin + localRow;
+        LocalTensor<float> sinLocal = inQueSin.AllocTensor<float>();
+        LocalTensor<float> cosLocal = inQueCos.AllocTensor<float>();
+        DataCopyExtParams cpRope{1, ROPE_DIM * sizeof(float), 0, 0, 0};
+        DataCopyPadExtParams<float> padF{false, 0, 0, 0};
+        DataCopyPad(sinLocal, sinGm[globalRow * ROPE_DIM], cpRope, padF);
+        DataCopyPad(cosLocal, cosGm[globalRow * ROPE_DIM], cpRope, padF);
+        inQueSin.EnQue(sinLocal);
+        inQueCos.EnQue(cosLocal);
+        sinLocal = inQueSin.DeQue<float>();
+        cosLocal = inQueCos.DeQue<float>();
+
+        LocalTensor<float> oe32 = f[608];
+        LocalTensor<float> oo32 = f[640];
+        LocalTensor<float> e32 = f[672];
+        LocalTensor<float> o32 = f[704];
+        LocalTensor<float> sinE = f[736];
+        LocalTensor<float> sinO = f[768];
+        LocalTensor<float> cosE = f[800];
+        LocalTensor<float> cosO = f[832];
+        LocalTensor<float> t1 = f[992];
+        LocalTensor<float> t2 = f[1024];
+        LocalTensor<uint32_t> tab = bufTables.Get<int32_t>().ReinterpretCast<uint32_t>();
+        LocalTensor<uint32_t> evOff = tab;
+        LocalTensor<uint32_t> odOff = tab[ROPE_HALF];
+        LocalTensor<uint32_t> itOff = tab[2 * ROPE_HALF];
+
+        Gather(sinE, sinLocal, evOff, 0, ROPE_HALF);
+        Gather(sinO, sinLocal, odOff, 0, ROPE_HALF);
+        Gather(cosE, cosLocal, evOff, 0, ROPE_HALF);
+        Gather(cosO, cosLocal, odOff, 0, ROPE_HALF);
+        PipeBarrier<PIPE_V>();
+        LocalTensor<bfloat16_t> latentBf = inQueLatent.AllocTensor<bfloat16_t>();
+        DataCopyExtParams cpLatent{1, INPUT_DIM * sizeof(bfloat16_t), 0, 0, 0};
+        DataCopyPad(latentBf, latentGm[localRow * INPUT_DIM], cpLatent,
+                    DataCopyPadExtParams<bfloat16_t>{false, 0, 0, 0});
+        inQueLatent.EnQue(latentBf);
+        latentBf = inQueLatent.DeQue<bfloat16_t>();
+        LocalTensor<float> latentF = f;
+        Cast(latentF[INPUT_DIM - ROPE_DIM], latentBf[INPUT_DIM - ROPE_DIM], RoundMode::CAST_NONE, ROPE_DIM);
+        PipeBarrier<PIPE_V>();
+        LocalTensor<float> latentTail = latentF[INPUT_DIM - ROPE_DIM];
+        Gather(e32, latentTail, evOff, 0, ROPE_HALF);
+        Gather(o32, latentTail, odOff, 0, ROPE_HALF);
+        PipeBarrier<PIPE_V>();
+        Mul(t1, e32, cosE, ROPE_HALF);
+        Mul(t2, o32, sinE, ROPE_HALF);
+        PipeBarrier<PIPE_V>();
+        Sub(oe32, t1, t2, ROPE_HALF);
+        Mul(t1, o32, cosO, ROPE_HALF);
+        Mul(t2, e32, sinO, ROPE_HALF);
+        PipeBarrier<PIPE_V>();
+        Add(oo32, t1, t2, ROPE_HALF);
+        PipeBarrier<PIPE_V>();
+        Gather(latentF[INPUT_DIM - ROPE_DIM], oe32, itOff, 0, ROPE_DIM);
+        PipeBarrier<PIPE_V>();
+        Cast(latentBf[INPUT_DIM - ROPE_DIM], latentF[INPUT_DIM - ROPE_DIM],
+             RoundMode::CAST_RINT, ROPE_DIM);
+        PipeBarrier<PIPE_V>();
+        const uint64_t longKvOffset =
+            static_cast<uint64_t>(b) * longKvBlockStride + static_cast<uint64_t>(s) * longKvSlotStride;
+        DataCopyExtParams cpLong{1, INPUT_DIM * sizeof(bfloat16_t), 0, 0, 0};
+        // This is a VECIN buffer; no VECOUT queue handoff orders the Cast
+        // before MTE3 reads the rotated tail.
+        const event_t tailReady = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
+        SetFlag<HardEvent::V_MTE3>(tailReady);
+        WaitFlag<HardEvent::V_MTE3>(tailReady);
+        DataCopyPad(longKvCacheGm[longKvOffset], latentBf, cpLong);
+        // Keep the source allocated until the long KV write completes.
+        const event_t copyOutDone = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
+        SetFlag<HardEvent::MTE3_V>(copyOutDone);
+        WaitFlag<HardEvent::MTE3_V>(copyOutDone);
+        inQueLatent.FreeTensor(latentBf);
+        inQueSin.FreeTensor(sinLocal);
+        inQueCos.FreeTensor(cosLocal);
     }
 
     __aicore__ inline void ProcessTile()
@@ -256,12 +372,7 @@ public:
         LocalTensor<float> sq = bufSq.Get<float>();
         LocalTensor<float> work = bufRstdWork.Get<float>();
         LocalTensor<float> rstd = bufRstd.Get<float>();
-        LocalTensor<int32_t> idx = inQueIdx.AllocTensor<int32_t>();
-        DataCopyExtParams cpIdx{1, static_cast<uint32_t>(rowCount * 2 * sizeof(int32_t)), 0, 0, 0};
-        DataCopyPadExtParams<int32_t> padIdx{false, 0, 0, 0};
-        DataCopyPad(idx, idxGm, cpIdx, padIdx);
-        inQueIdx.EnQue(idx);
-        idx = inQueIdx.DeQue<int32_t>();
+        auto idx = LoadSlots();
 
         // Ordinary MergeN/R2 post: RMSNorm, RoPE, full-row amax, q8/scale publication.
         if (rowCount > 1) {
@@ -503,47 +614,7 @@ private:
             DataCopyExtParams cpS{1, sizeof(half), 0, 0, 0};
             DataCopyPad(kvCacheGm[keyOffset], q8, cpQ);
             DataCopyPad(kvScaleGm[scaleOffset], s16, cpS);
-            LocalTensor<bfloat16_t> latentBf = inQueLatent.AllocTensor<bfloat16_t>();
-            DataCopyExtParams cpLatent{1, INPUT_DIM * sizeof(bfloat16_t), 0, 0, 0};
-            DataCopyPad(latentBf, latentGm[localRow * INPUT_DIM], cpLatent,
-                        DataCopyPadExtParams<bfloat16_t>{false, 0, 0, 0});
-            inQueLatent.EnQue(latentBf);
-            latentBf = inQueLatent.DeQue<bfloat16_t>();
-            LocalTensor<float> latentF = f;
-            Cast(latentF, latentBf, RoundMode::CAST_NONE, INPUT_DIM);
-            PipeBarrier<PIPE_V>();
-            LocalTensor<float> latentTail = latentF[INPUT_DIM - ROPE_DIM];
-            Gather(e32, latentTail, evOff, 0, ROPE_HALF);
-            Gather(o32, latentTail, odOff, 0, ROPE_HALF);
-            PipeBarrier<PIPE_V>();
-            Mul(t1, e32, cosE, ROPE_HALF);
-            Mul(t2, o32, sinE, ROPE_HALF);
-            PipeBarrier<PIPE_V>();
-            Sub(oe32, t1, t2, ROPE_HALF);
-            Mul(t1, o32, cosO, ROPE_HALF);
-            Mul(t2, e32, sinO, ROPE_HALF);
-            PipeBarrier<PIPE_V>();
-            Add(oo32, t1, t2, ROPE_HALF);
-            PipeBarrier<PIPE_V>();
-            Gather(latentF[INPUT_DIM - ROPE_DIM], oe32, itOff, 0, ROPE_DIM);
-            PipeBarrier<PIPE_V>();
-            Cast(latentBf[INPUT_DIM - ROPE_DIM], latentF[INPUT_DIM - ROPE_DIM],
-                 RoundMode::CAST_RINT, ROPE_DIM);
-            PipeBarrier<PIPE_V>();
-            const uint64_t longKvOffset =
-                static_cast<uint64_t>(b) * longKvBlockStride + static_cast<uint64_t>(s) * longKvSlotStride;
-            DataCopyExtParams cpLong{1, INPUT_DIM * sizeof(bfloat16_t), 0, 0, 0};
-            // This is a VECIN buffer; no VECOUT queue handoff orders the Cast
-            // before MTE3 reads the rotated tail.
-            const event_t tailReady = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_MTE3));
-            SetFlag<HardEvent::V_MTE3>(tailReady);
-            WaitFlag<HardEvent::V_MTE3>(tailReady);
-            DataCopyPad(longKvCacheGm[longKvOffset], latentBf, cpLong);
-            // Source slots remain allocated until both cache writes complete.
-            const event_t copyOutDone = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
-            SetFlag<HardEvent::MTE3_V>(copyOutDone);
-            WaitFlag<HardEvent::MTE3_V>(copyOutDone);
-            inQueLatent.FreeTensor(latentBf);
+
         }
         outQueQ.FreeTensor(q8);
         outQueS.FreeTensor(s16);

@@ -21,6 +21,7 @@ struct MegaTiling {
     uint64_t scales;
     uint64_t projection;
     uint64_t wProjection;
+    uint64_t pool;
     uint64_t latent;
 };
 } // namespace optiling

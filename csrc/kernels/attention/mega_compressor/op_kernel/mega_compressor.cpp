@@ -55,24 +55,124 @@ extern "C" __global__ __aicore__ void fi_mega_compressor(
     GM_ADDR latent = user + plan.latent;
     static_assert(sizeof(QuantGroupMatmulCustomTilingData) <= sizeof(plan.qw));
     static_assert(sizeof(optiling::IndexerPrologueKFullFusionTilingData) <= sizeof(plan.key));
-    RunQW<MT_Prequant>(qr, user + plan.activation, wq_b_nz, wq_b_nz, wq_b_scale, user + plan.scales,
-                        user + plan.projection, x, w_w, user + plan.wProjection, rope_sin, rope_cos,
-                        q, q_descale, weights, user, reinterpret_cast<QuantGroupMatmulCustomTilingData*>(plan.qw));
-    SyncAll<false>();
-    {
-        using namespace Compressor;
-        using Model = COMPType<X_LAYOUT::TH, X_DTYPE::BF16, COFF::DISABLE, CACHE_MODE::RING_BUFFER,
-                               GRAD_ENABLED::DISABLE>;
+
+    auto* qt = reinterpret_cast<QuantGroupMatmulCustomTilingData*>(plan.qw);
+    const auto& b = plan.cmp.baseParams;
+    const uint32_t split = b.usedCoreNum - qt->get_coreNum();
+    uint32_t logical = GetBlockIdx();
+    if ASCEND_IS_AIV {
+        logical /= 2;
+    }
+    using namespace Compressor;
+    using Model = COMPType<X_LAYOUT::TH, X_DTYPE::BF16, COFF::DISABLE, CACHE_MODE::RING_BUFFER,
+                           GRAD_ENABLED::DISABLE>;
+    // For a split launch, the low-numbered groups compute Compressor. The
+    // other groups run QW. All AIVs rendezvous after DQ / prefix snapshots;
+    // both groups then meet at the same mixed barrier after their projections.
+    if (logical >= split) {
+        RunQW<MT_Prequant>(qr, user + plan.activation, wq_b_nz, wq_b_nz, wq_b_scale, user + plan.scales,
+                            user + plan.projection, x, w_w, user + plan.wProjection, rope_sin, rope_cos,
+                            q, q_descale, weights, user, qt);
+    }
+    if (split == 0) {
+        SyncAll<false>();
         TPipe pipe;
         CompressorKernelPerf<Model> pool(&pipe, &plan.cmp);
         pool.Init(x, wkv, wgate, state_cache, norm_weight, ape, state_block_table, cu_seqlens,
                   seqused, start_pos, latent, nullptr, nullptr, user);
         pool.Process();
+    } else if (logical < split) {
+        // One M tile. Preserve the original D tile number for the cyclic
+        // hidden-dimension traversal even when one core owns several tiles.
+        TPipe pipe;
+        CompressorTools<Model> tools;
+        tools.toolParams_.cmpRatio = b.cmpRatio;
+        tools.Init(start_pos, seqused, cu_seqlens);
+        ConstInfo ci{};
+        ci.aiCoreIdx = logical;
+        ci.usedCoreNum = split;
+        ci.batchSize = b.batchSize;
+        ci.batchConsistency = b.batchConsistency;
+        ci.headDim = b.headDim;
+        ci.hSize = b.hiddenSize;
+        ci.cmpRatio = b.cmpRatio;
+        ci.stateCacheStrideDim0 = b.stateCacheStrideDim0;
+        ci.stateCacheSnapshotSize = plan.cmp.workspaceParams.stateCacheSnapshotSize;
+        ci.blockNum = plan.cmp.pageAttentionParams.blockNum;
+        ci.blockSize = plan.cmp.pageAttentionParams.blockSize;
+        ci.mBaseSize = b.tokenSize;
+        ci.dbSize = b.tokenSize * b.headDim;
+        ci.coreGroupNum = 1;
+        ci.nSize = 2;
+        ci.dbWorkspaceRatio = 2;
+        while (ci.batchSize && !tools.GetSeqLength(ci.batchSize - 1)) {
+            --ci.batchSize;
+        }
+        ci.bIdxOfLastTc = ci.batchSize ? ci.batchSize - 1 : 0;
+        bool uniform = ci.batchConsistency != BATCH_CONSISTENCY;
+        uint32_t first = tools.GetSeqLength(0);
+        Vec1RunInfo v{};
+        for (uint32_t i = 0; i < ci.batchSize; ++i) {
+            uint32_t len = tools.GetSeqLength(i);
+            uniform = uniform && first == len;
+            if (len) {
+                v.dealTcNum += (len + (tools.GetStartPos(i) % b.cmpRatio) + b.cmpRatio - 1) / b.cmpRatio;
+            }
+        }
+        while (v.bStart < ci.batchSize && !tools.GetSeqLength(v.bStart)) {
+            ++v.bStart;
+        }
+        ci.dBasicBlockNum = uniform && b.usedCoreNum >= 16 ? 16 : 8;
+        ci.dBaseSize = b.headDim / ci.dBasicBlockNum;
+        GlobalTensor<float> kv, score, snapshot;
+        auto* scratch = user + plan.pool;
+        kv.SetGlobalBuffer((__gm__ float*)scratch);
+        score.SetGlobalBuffer((__gm__ float*)scratch + ci.dbSize);
+        snapshot.SetGlobalBuffer((__gm__ float*)(scratch + plan.cmp.workspaceParams.stateCacheSnapshotOffset));
+        if ASCEND_IS_AIC {
+            RunInfo r{};
+            r.dealSeqCnt = b.tokenSize;
+            r.bStart = v.bStart;
+            CompressorBlockCubePerf<Model> cube;
+            cube.Init(x, wkv, wgate, state_cache, ape, state_block_table, cu_seqlens, seqused, start_pos, latent);
+            cube.InitBuffers(&pipe);
+            cube.InitGlobalBuffers(kv, score);
+            cube.AllocEventID(&pipe);
+            for (uint32_t tile = logical; tile < ci.dBasicBlockNum; tile += split) {
+                ci.aiCoreIdx = tile;
+                ci.dIdx = tile * ci.dBaseSize;
+                cube.InitParams(ci, tools);
+                cube.ComputeMm1(r);
+            }
+            cube.FreeEventID(&pipe);
+            SyncAll<false>();
+        } else {
+            CompressorBlockVectorPerf<Model> vec;
+            vec.InitParams(ci, plan.cmp.rmsNormParams, tools);
+            vec.Init(x, wkv, wgate, state_cache, norm_weight, ape, state_block_table, cu_seqlens, seqused,
+                     start_pos, latent, nullptr, nullptr);
+            vec.InitBuffers(&pipe);
+            vec.InitVec1GlobalTensor(kv, score, kv, score, snapshot);
+            vec.ZeroInvalidOutputRows(b.tokenSize);
+            bool need = vec.IsPotentialStateCacheConflict();
+            vec.SetStateCacheSnapshotEnabled(need);
+            if (need && GetSubBlockIdx() && logical < ci.batchSize) {
+                vec.SnapshotStateCache();
+            }
+            SyncAll<true>();
+            SyncAll<false>();
+            vec.ComputeVec1(v);
+        }
     }
+    // QW outputs and the unrotated BF16 latent are now fully published.
     SyncAll<false>();
+    const auto* keyPlan = reinterpret_cast<optiling::IndexerPrologueKFullFusionTilingData*>(plan.key);
+    if (logical >= static_cast<uint32_t>(keyPlan->usedCores)) {
+        return;
+    }
     KernelIndexerPrologueKFullFusion key;
     key.Init(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, index_kv_cache_out,
              index_kv_descale_cache_out, long_kv_cache_out, user,
-             *reinterpret_cast<optiling::IndexerPrologueKFullFusionTilingData*>(plan.key));
+             *keyPlan);
     key.Process();
 }
