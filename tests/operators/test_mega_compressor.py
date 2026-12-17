@@ -166,9 +166,9 @@ def test_a2_functional_chain_matches_individual_operator_calls(
 
     state_reference = state_base.clone()
     latent_reference, _, _ = compressor(
-        x, wkv, wgate, state_reference, norm_weight, 2,
+        x, wkv, wgate, state_reference, norm_weight,
         ape=ape, state_block_table=table, cu_seqlens=cu_seqlens,
-        seqused=seqused, start_pos=start_pos, coff=1, cache_mode=2,
+        seqused=seqused, start_pos=start_pos, cmp_ratio=2, coff=1, cache_mode=2,
     )
     key_reference, scale_reference, long_reference = (
         key_base.clone(), scale_base.clone(), long_base.clone())
