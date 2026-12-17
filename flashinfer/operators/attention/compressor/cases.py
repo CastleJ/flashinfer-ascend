@@ -87,11 +87,11 @@ def sample(torch_module, torch_npu, **configuration):
         result = golden_with_ratio(x, wkv[-d:], wgate[-d:], gamma, ratio)[0]
         expected = result.reshape(batch, 1, d).bfloat16()
         aux_shape = (batch, 1, coff * ratio, d)
-    args = tuple(t.npu() for t in (x, wkv, wgate, state, gamma)) + (ratio,)
+    args = tuple(t.npu() for t in (x, wkv, wgate, state, gamma))
     options = dict(
         ape=torch.zeros((ratio, coff * d)).npu(), state_block_table=table.npu(),
         cu_seqlens=cu.npu() if ring else None, seqused=torch.tensor(lengths, dtype=torch.int32).npu(),
-        start_pos=torch.tensor(starts, dtype=torch.int32).npu(), coff=coff,
+        start_pos=torch.tensor(starts, dtype=torch.int32).npu(), cmp_ratio=ratio, coff=coff,
         cache_mode=configuration["cache_mode"],
     )
     return args, options, (expected, torch.empty(aux_shape), torch.empty(aux_shape))

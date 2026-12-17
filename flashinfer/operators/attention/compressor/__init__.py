@@ -6,8 +6,8 @@ from flashinfer.jit.torch_library import AscendCOp
 
 
 def _compressor(
-    x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table=None,
-    cu_seqlens=None, seqused=None, start_pos=None, coff=1, cache_mode=1,
+    x, wkv, wgate, state_cache, norm_weight, ape=None, state_block_table=None,
+    cu_seqlens=None, seqused=None, start_pos=None, *, cmp_ratio, coff=1, cache_mode=1,
     grad_enabled=False,
 ):
     from flashinfer.operators.attention.compressor.operator import infer
@@ -43,8 +43,8 @@ def _compressor(
 
 
 def _compressor_meta(
-    x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table=None,
-    cu_seqlens=None, seqused=None, start_pos=None, coff=1, cache_mode=1,
+    x, wkv, wgate, state_cache, norm_weight, ape=None, state_block_table=None,
+    cu_seqlens=None, seqused=None, start_pos=None, *, cmp_ratio, coff=1, cache_mode=1,
     grad_enabled=False,
 ):
     from flashinfer.operators.attention.compressor.operator import infer
@@ -62,9 +62,9 @@ def _compressor_meta(
 
 
 def compressor(
-    x, wkv, wgate, state_cache, norm_weight, cmp_ratio, *, ape=None,
+    x, wkv, wgate, state_cache, norm_weight, ape=None,
     state_block_table=None, cu_seqlens=None, seqused=None, start_pos=None,
-    coff=1, cache_mode=1, grad_enabled=False,
+    *, cmp_ratio, coff=1, cache_mode=1, grad_enabled=False,
 ):
     if not isinstance(cmp_ratio, int) or isinstance(cmp_ratio, bool):
         raise ValueError("cmp_ratio must be an integer")
@@ -73,18 +73,19 @@ def compressor(
     if cache_mode not in (1, 2):
         raise ValueError("cache_mode must be 1 or 2")
     return _compressor(
-        x, wkv, wgate, state_cache, norm_weight, ape, cmp_ratio, state_block_table,
-        cu_seqlens, seqused, start_pos, coff, cache_mode, grad_enabled,
+        x, wkv, wgate, state_cache, norm_weight, ape, state_block_table,
+        cu_seqlens, seqused, start_pos, cmp_ratio=cmp_ratio, coff=coff,
+        cache_mode=cache_mode, grad_enabled=grad_enabled,
     )
 
 
 def torch_declarations():
     inputs = (
         "Tensor x, Tensor wkv, Tensor wgate, Tensor(a!) state_cache, Tensor norm_weight, "
-        "Tensor? ape, int cmp_ratio, Tensor? state_block_table, "
-        "Tensor? cu_seqlens, Tensor? seqused, Tensor? start_pos"
+        "Tensor? ape=None, Tensor? state_block_table=None, "
+        "Tensor? cu_seqlens=None, Tensor? seqused=None, Tensor? start_pos=None"
     )
-    options = "*, int coff=1, int cache_mode=1, bool grad_enabled=False"
+    options = "*, int cmp_ratio, int coff=1, int cache_mode=1, bool grad_enabled=False"
     return (
         AscendCOp(
             "flashinfer::compressor",
